@@ -1,0 +1,904 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account metadata with strict role isolation (entity or tourist).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["entity", "entity_staff", "tourist"] },
+        "entityId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "mustChangePassword": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "EntityProfile": {
+      "title": "EntityProfile",
+      "description": "Private operational profile and public listing configuration owned by a verified or onboarding tourism operator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "mustChangePassword": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": {
+          "type": "string",
+          "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"]
+        },
+        "primaryProvinceId": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "otherProvinces": { "type": "array", "maxLength": 21 },
+        "municipality": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "referencePoint": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "descriptionPt": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "descriptionEn": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "descriptionFr": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "entrancePhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "galleryPhotos": { "type": "array", "maxLength": 10 },
+        "promoVideoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "badgeStatus": { "type": "string", "enum": ["pending", "active", "expired"] },
+        "badgeActiveUntil": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "paymentMethods": { "type": "array", "maxLength": 10 },
+        "paymentInstructions": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "basePriceAoa": { "type": "number" },
+        "contactPhone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "openingHours": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "dailyDishName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "dailyDishPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "dailyDishPriceAoa": { "type": "number" },
+        "dailyDishAvailableUntil": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "dailyDishPublishedDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "weeklyMenu": { "type": "array", "maxLength": 7 },
+        "houseFullOrRoomsMode": { "type": "string", "enum": ["full_house", "rooms", "both"] },
+        "houseVideoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "houseAmenities": { "type": "array", "maxLength": 20 },
+        "houseCheckIn": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "houseCheckOut": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "houseSmokingAllowed": { "type": "boolean" },
+        "housePetsAllowed": { "type": "boolean" },
+        "guideAge": { "type": "number" },
+        "guidePhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "guideLanguages": { "type": "array", "maxLength": 12 },
+        "guideZones": { "type": "array", "maxLength": 21 },
+        "hotelExtraServices": { "type": "array", "maxLength": 15 },
+        "transportServiceType": {
+          "type": "string",
+          "enum": ["transporte_experiencia", "combustivel"]
+        },
+        "fuelTypesAvailable": { "type": "array", "maxLength": 12 },
+        "fuelOpen24h": { "type": "boolean" },
+        "healthSubcategory": {
+          "type": "string",
+          "enum": ["hospital_clinica", "farmacia", "dentista", "otica", "ambulancia"]
+        },
+        "healthSpecialties": { "type": "array", "maxLength": 20 },
+        "healthEmergency24h": { "type": "boolean" },
+        "healthNightDuty24h": { "type": "boolean" },
+        "healthDeliveryAvailable": { "type": "boolean" },
+        "healthOpticalServices": { "type": "array", "maxLength": 20 },
+        "healthAmbulanceVehicleType": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "healthAmbulanceEquipment": { "type": "array", "maxLength": 20 },
+        "healthCoverageZones": { "type": "array", "maxLength": 21 },
+        "healthPricePerKmAoa": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "gpsMethod": { "type": "string", "enum": ["presencial", "painel", "endereco"] },
+        "hasValidGps": { "type": "boolean" },
+        "gpsConfirmedByAdmin": { "type": "boolean" },
+        "verificationStage": { "type": "string", "enum": ["pending_visit", "docs_checked", "gps_verified", "approved", "rejected"] },
+        "verificationNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "badgeProposal": { "type": "string", "enum": ["none", "grant", "remove"] },
+        "badgeProposalReason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "badgeProposedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "responseCount": { "type": "number" },
+        "totalResponseMs": { "type": "number" },
+        "avgResponseMinutes": { "type": "number" },
+        "staffUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "staffEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "staffDisplayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "staffStatus": { "type": "string", "enum": ["none", "invited", "active", "revoked"] },
+        "staffRoleLabel": { "type": "string", "enum": ["gerente", "rececao"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "category", "primaryProvinceId", "badgeStatus", "badgeActiveUntil", "createdAt", "updatedAt"]
+    },
+    "EntityCatalogItem": {
+      "title": "EntityCatalogItem",
+      "description": "Category-specific item (hotel room, house unit, guide excursion, restaurant dish, or transport/experience package).",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["room", "house_unit", "excursion", "dish", "transport_package", "health_service"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "videoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "priceAoa": { "type": "number" },
+        "capacity": { "type": "number" },
+        "isAvailable": { "type": "boolean" },
+        "duration": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "driverName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "vehicleInfo": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "gpsStartLat": { "type": "number" },
+        "gpsStartLng": { "type": "number" },
+        "gpsStartLabel": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "gpsEndLat": { "type": "number" },
+        "gpsEndLng": { "type": "number" },
+        "gpsEndLabel": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "healthSubcategory": { "type": "string", "enum": ["hospital_clinica", "farmacia", "dentista", "otica", "ambulancia"] },
+        "healthEquipment": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "healthCoverageArea": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "healthEmergency24h": { "type": "boolean" },
+        "healthDeliveryAvailable": { "type": "boolean" },
+        "healthPricePerKmAoa": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "ownerUid", "itemType", "title", "priceAoa", "isAvailable", "createdAt", "updatedAt"]
+    },
+    "EntityBooking": {
+      "title": "EntityBooking",
+      "description": "Booking record scoped to a single entity.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "touristCountry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "checkInDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "checkOutDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "totalAoa": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "createdDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "ownerUid", "touristName", "serviceName", "totalAoa", "status", "createdDate", "createdAt", "updatedAt"]
+    },
+    "EntityConversation": {
+      "title": "EntityConversation",
+      "description": "Tourist conversation thread summary owned by an entity.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "touristPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "touristCountry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "touristLanguage": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "lastMessagePreview": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "unreadCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "ownerUid", "touristName", "touristCountry", "touristLanguage", "unreadCount", "createdAt", "updatedAt"]
+    },
+    "EntityCalendarSlot": {
+      "title": "EntityCalendarSlot",
+      "description": "Availability and daily price override for an entity date or service.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "serviceItemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["available", "limited", "occupied"] },
+        "priceAoa": { "type": "number" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "ownerUid", "date", "serviceItemId", "status", "priceAoa", "updatedAt"]
+    },
+    "EntityReview": {
+      "title": "EntityReview",
+      "description": "Verified tourist review and entity reply.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "replyText": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "repliedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "ownerUid", "touristName", "rating", "comment", "createdAt", "updatedAt"]
+    },
+    "TouristProfile": {
+      "title": "TouristProfile",
+      "description": "Private tourist profile with strict privacy controls and GPS sharing preference.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 120000 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "preferredLanguage": { "type": "string", "enum": ["pt", "en", "fr"] },
+        "gpsSharingEnabled": { "type": "boolean" },
+        "visitsCount": { "type": "number" },
+        "lastVisitBookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "photoUrl", "country", "preferredLanguage", "gpsSharingEnabled", "visitsCount", "createdAt", "updatedAt"]
+    },
+    "TouristBooking": {
+      "title": "TouristBooking",
+      "description": "Private booking and receipt record owned by a tourist.",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "provinceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "checkInDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "checkOutDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "totalAoa": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "receiptReference": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "receiptUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "usedForTrip": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "entityId", "entityName", "category", "provinceName", "serviceName", "checkInDate", "checkOutDate", "totalAoa", "status", "receiptReference", "receiptUrl", "usedForTrip", "createdAt", "updatedAt"]
+    },
+    "TouristConversation": {
+      "title": "TouristConversation",
+      "description": "Private conversation summary separated by tourism entity.",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "entityCategory": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "entityPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "lastMessagePreview": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "unreadCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "entityId", "entityName", "entityCategory", "entityPhotoUrl", "lastMessagePreview", "unreadCount", "createdAt", "updatedAt"]
+    },
+    "TouristFavorite": {
+      "title": "TouristFavorite",
+      "description": "Saved favorite entity (hotel, home, guide, restaurant, transport, or health) for a tourist.",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "provinceName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "basePriceAoa": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "entityId", "entityName", "category", "provinceId", "provinceName", "photoUrl", "basePriceAoa", "createdAt"]
+    },
+    "TouristReview": {
+      "title": "TouristReview",
+      "description": "Verified review submitted by a tourist exclusively for a booking they genuinely completed.",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 3, "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "bookingId", "entityId", "entityName", "rating", "comment", "createdAt"]
+    },
+    "TouristJourneyPlan": {
+      "title": "TouristJourneyPlan",
+      "description": "7-step Linha do Turista itinerary and travel ticket persisted per tourist.",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "arrivalDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "airport": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "arrivalTime": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "destinationProvinceId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "selectedTransportId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "selectedTransportName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "checkInDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "checkOutDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "selectedStayId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "selectedStayName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "interests": { "type": "array", "maxLength": 10 },
+        "suggestedItineraryAccepted": { "type": "boolean" },
+        "customActivities": { "type": "array", "maxLength": 10 },
+        "returnDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "selectedReturnTransportId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "selectedReturnTransportName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "wantsAirportGuide": { "type": "boolean" },
+        "selectedAirportGuideId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "selectedAirportGuideName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "arrivalDate", "airport", "arrivalTime", "destinationProvinceId", "selectedTransportId", "selectedTransportName", "checkInDate", "checkOutDate", "selectedStayId", "selectedStayName", "interests", "suggestedItineraryAccepted", "customActivities", "returnDate", "selectedReturnTransportId", "selectedReturnTransportName", "wantsAirportGuide", "selectedAirportGuideId", "selectedAirportGuideName", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Internal NHIMY team member account with strict 3-tier access level and block flag.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "level": { "type": "number" },
+        "isBlocked": { "type": "boolean" },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "twoFactorEnabled": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "level", "isBlocked", "invitedByUid", "lastLoginAt", "createdAt", "updatedAt"]
+    },
+    "AdminInvite": {
+      "title": "AdminInvite",
+      "description": "Pre-authorized NHIMY team invitation created exclusively by Level 1 Owner with real email delivery state.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "level": { "type": "number" },
+        "revoked": { "type": "boolean" },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "emailDeliveryStatus": { "type": "string", "enum": ["pending", "sent", "failed"] },
+        "emailDeliveryError": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "emailLastAttemptAtMs": { "type": "number" },
+        "emailSentAtMs": { "type": "number" },
+        "inviteUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "level", "revoked", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "AdminTwoFactor": {
+      "title": "AdminTwoFactor",
+      "description": "Owner-isolated TOTP second-factor configuration and session verification state for Level 1 and Level 2 admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "totpSecret": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "verifiedAtMs": { "type": "number" },
+        "verifiedUntilMs": { "type": "number" },
+        "verificationProof": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "lastVerifiedStep": { "type": "number" },
+        "enrolledAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "enabled", "totpSecret", "verifiedAtMs", "verifiedUntilMs", "verificationProof", "lastVerifiedStep", "enrolledAtMs", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Append-only confidential log recording team member logins and actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorLevel": { "type": "number" },
+        "actionType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorName", "actorLevel", "actionType", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Complaint or reported tourist review queued for NHIMY moderation.",
+      "type": "object",
+      "properties": {
+        "targetEntityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetEntityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "sourceType": { "type": "string", "enum": ["complaint", "review"] },
+        "reporterLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["open", "under_review", "resolved", "dismissed"] },
+        "operationalNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "resolutionNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resolvedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetEntityId", "targetEntityName", "sourceType", "reporterLabel", "reason", "status", "operationalNote", "resolutionNote", "createdByUid", "resolvedByUid", "createdAt", "updatedAt"]
+    },
+    "PublicEntity": {
+      "title": "PublicEntity",
+      "description": "Zero-PII public map listing synced for entities with valid GPS coordinates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "primaryProvinceId": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "otherProvinces": { "type": "array", "maxLength": 21 },
+        "municipality": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "referencePoint": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "descriptionPt": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "descriptionEn": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "descriptionFr": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "hasValidGps": { "type": "boolean" },
+        "gpsConfirmedByAdmin": { "type": "boolean" },
+        "gpsMethod": { "type": "string", "enum": ["presencial", "painel", "endereco"] },
+        "entrancePhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "galleryPhotos": { "type": "array", "maxLength": 10 },
+        "promoVideoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "badgeStatus": { "type": "string", "enum": ["pending", "active", "expired"] },
+        "badgeActiveUntil": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "paymentMethods": { "type": "array", "maxLength": 6 },
+        "paymentInstructions": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "basePriceAoa": { "type": "number" },
+        "contactPhone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "openingHours": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "dailyDishName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "dailyDishPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "dailyDishPriceAoa": { "type": "number" },
+        "dailyDishAvailableUntil": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "dailyDishPublishedDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "weeklyMenu": { "type": "array", "maxLength": 7 },
+        "houseFullOrRoomsMode": { "type": "string", "enum": ["full_house", "rooms", "both"] },
+        "houseVideoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "houseAmenities": { "type": "array", "maxLength": 20 },
+        "houseCheckIn": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "houseCheckOut": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "houseSmokingAllowed": { "type": "boolean" },
+        "housePetsAllowed": { "type": "boolean" },
+        "guideAge": { "type": "number" },
+        "guideLanguages": { "type": "array", "maxLength": 12 },
+        "guideZones": { "type": "array", "maxLength": 21 },
+        "hotelExtraServices": { "type": "array", "maxLength": 15 },
+        "transportServiceType": {
+          "type": "string",
+          "enum": ["transporte_experiencia", "combustivel"]
+        },
+        "fuelTypesAvailable": { "type": "array", "maxLength": 12 },
+        "fuelOpen24h": { "type": "boolean" },
+        "healthSubcategory": {
+          "type": "string",
+          "enum": ["hospital_clinica", "farmacia", "dentista", "otica", "ambulancia"]
+        },
+        "healthSpecialties": { "type": "array", "maxLength": 20 },
+        "healthEmergency24h": { "type": "boolean" },
+        "healthNightDuty24h": { "type": "boolean" },
+        "healthDeliveryAvailable": { "type": "boolean" },
+        "healthOpticalServices": { "type": "array", "maxLength": 20 },
+        "healthAmbulanceVehicleType": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "healthAmbulanceEquipment": { "type": "array", "maxLength": 20 },
+        "healthCoverageZones": { "type": "array", "maxLength": 21 },
+        "healthPricePerKmAoa": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "responseCount": { "type": "number" },
+        "totalResponseMs": { "type": "number" },
+        "avgResponseMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "primaryProvinceId", "latitude", "longitude", "hasValidGps", "gpsConfirmedByAdmin", "gpsMethod", "badgeStatus", "isActive", "updatedAt"]
+    },
+    "SosAlert": {
+      "title": "SosAlert",
+      "description": "Tourist safety SOS dispatch sent with live or manual GPS to the selected Guide/Entity and NHIMY team.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "locationSource": { "type": "string", "enum": ["gps", "manual"] },
+        "zoneLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "provinceId": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetEntityId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "targetEntityName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "targetEntityOwnerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "requestType": { "type": "string", "enum": ["sos", "care_request"] },
+        "note": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "acknowledged", "resolved"] },
+        "responderNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "senderName", "latitude", "longitude", "accuracyMeters", "locationSource", "zoneLabel", "provinceId", "targetEntityId", "targetEntityName", "targetEntityOwnerUid", "note", "status", "responderNote", "createdAt", "updatedAt"]
+    },
+    "DirectConversation": {
+      "title": "DirectConversation",
+      "description": "Bidirectional chat thread between a verified complete tourist profile (5 privacy fields only) and a tourism entity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "touristPhotoUrl": { "type": "string", "minLength": 5, "maxLength": 120000 },
+        "touristCountry": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "touristLanguage": { "type": "string", "enum": ["pt", "en", "fr"] },
+        "touristVisitsCount": { "type": "number" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "entityCategory": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "entityPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "entityProvinceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lastMessagePreview": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "lastMessageSenderRole": { "type": "string", "enum": ["tourist", "entity"] },
+        "lastMessageAtMs": { "type": "number" },
+        "unreadForTourist": { "type": "number" },
+        "unreadForEntity": { "type": "number" },
+        "awaitingEntityReplySinceMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "touristUid", "entityId", "entityOwnerUid", "touristName", "touristPhotoUrl", "touristCountry", "touristLanguage", "touristVisitsCount", "entityName", "entityCategory", "entityPhotoUrl", "entityProvinceName", "lastMessagePreview", "lastMessageSenderRole", "lastMessageAtMs", "unreadForTourist", "unreadForEntity", "awaitingEntityReplySinceMs", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Translated chat message with receipt attachment and read receipt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["tourist", "entity"] },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originalText": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "originalLang": { "type": "string", "enum": ["pt", "en", "fr"] },
+        "translations": { "type": "object" },
+        "translationStatus": { "type": "string", "enum": ["translated", "error", "none"] },
+        "translationError": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "attachmentName": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "attachmentMimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf", ""] },
+        "attachmentDataUrl": { "type": "string", "minLength": 0, "maxLength": 380000 },
+        "seenByRecipient": { "type": "boolean" },
+        "seenAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderRole", "senderUid", "originalText", "originalLang", "translations", "translationStatus", "attachmentName", "attachmentMimeType", "attachmentDataUrl", "seenByRecipient", "seenAtMs", "createdAtMs", "createdAt"]
+    },
+    "SharedBooking": {
+      "title": "SharedBooking",
+      "description": "Direct booking agreement between tourist and entity with entity-configured payment method selection (zero money processing or banking credential storage).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "touristCountry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "provinceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "checkInDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "checkOutDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "totalAoa": { "type": "number" },
+        "selectedPaymentMethod": { "type": "string", "enum": ["multicaixa_express", "tpa", "visa", "mastercard", "transferencia", "local"] },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "receiptReference": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "receiptUrl": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "usedForTrip": { "type": "boolean" },
+        "visitCounted": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "touristUid", "touristName", "touristCountry", "entityId", "entityOwnerUid", "entityName", "category", "provinceName", "serviceName", "checkInDate", "checkOutDate", "totalAoa", "selectedPaymentMethod", "status", "receiptReference", "receiptUrl", "usedForTrip", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "VerifiedReview": {
+      "title": "VerifiedReview",
+      "description": "Criteria-based public review unlocked exclusively by a genuinely completed booking, with optional entity reply.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "touristName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "stayDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "criteriaRatings": { "type": "object" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 3, "maxLength": 800 },
+        "replyText": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "repliedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bookingId", "touristUid", "touristName", "entityId", "entityOwnerUid", "entityName", "serviceName", "stayDate", "criteriaRatings", "rating", "comment", "replyText", "repliedAt", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "PartnerGroup": {
+      "title": "PartnerGroup",
+      "description": "Dynamic NHIMY-managed partner group category (e.g. Institucional, Nacional, Internacional, Outros Ramos) with trilingual labels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namePt": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameFr": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sortOrder": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "namePt", "nameEn", "nameFr", "sortOrder", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Partner": {
+      "title": "Partner",
+      "description": "Official NHIMY partner assigned to a dynamic partner group with mandatory logo, trilingual cooperation description, optional URL, active toggle, and sort order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "logoUrl": { "type": "string", "minLength": 5, "maxLength": 150000, "pattern": "^(https?://|data:image/(png|jpeg|jpg|webp);base64,|/).+" },
+        "descriptionPt": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "descriptionEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "descriptionFr": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "websiteUrl": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "name", "logoUrl", "descriptionPt", "descriptionEn", "descriptionFr", "websiteUrl", "isActive", "sortOrder", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ScheduledReport": {
+      "title": "ScheduledReport",
+      "description": "Scheduled weekly or monthly PDF email report configuration managed by NHIMY Level 1 and Level 2 (Provincial) admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "frequency": { "type": "string", "enum": ["weekly", "monthly"] },
+        "recipientEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "scopeType": { "type": "string", "enum": ["all", "province"] },
+        "provinceId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "enabled": { "type": "boolean" },
+        "dayOfWeek": { "type": "number" },
+        "dayOfMonth": { "type": "number" },
+        "lastDeliveryStatus": { "type": "string", "enum": ["never", "pending", "sent", "failed"] },
+        "lastDeliveryError": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "lastSentAtMs": { "type": "number" },
+        "lastAttemptAtMs": { "type": "number" },
+        "lastPdfPeriodLabel": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "frequency", "recipientEmail", "recipientName", "scopeType", "provinceId", "enabled", "dayOfWeek", "dayOfMonth", "lastDeliveryStatus", "lastDeliveryError", "lastSentAtMs", "lastAttemptAtMs", "lastPdfPeriodLabel", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "EntityStaffInvite": {
+      "title": "EntityStaffInvite",
+      "description": "Pre-authorized single manager/reception invitation issued by an entity owner (max 1 active/pending staff member per entity).",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entityOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "roleLabel": { "type": "string", "enum": ["gerente", "rececao"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "entityId", "entityName", "entityOwnerUid", "displayName", "roleLabel", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "EntityStaffAuditLog": {
+      "title": "EntityStaffAuditLog",
+      "description": "Append-only audit history for entity staff invitations, acceptances, revocations, and operational actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "actorRole": { "type": "string", "enum": ["owner", "staff"] },
+        "actionType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityId", "actorUid", "actorEmail", "actorRole", "actionType", "targetEmail", "summary", "createdAt"]
+    },
+    "EntityPromotion": {
+      "title": "EntityPromotion",
+      "description": "Promotion, seasonality, or holiday pricing/availability rule linked to an entity calendar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["promo", "season", "holiday"] },
+        "startDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "endDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "serviceItemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "priceRuleType": { "type": "string", "enum": ["fixed_price", "percent_discount", "percent_surcharge"] },
+        "ruleValue": { "type": "number" },
+        "availabilityStatus": { "type": "string", "enum": ["unchanged", "available", "limited", "occupied"] },
+        "conditions": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "lastAppliedAtMs": { "type": "number" },
+        "lastAppliedDaysCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityId", "ownerUid", "title", "kind", "startDate", "endDate", "serviceItemId", "serviceLabel", "priceRuleType", "ruleValue", "availabilityStatus", "conditions", "active", "lastAppliedAtMs", "lastAppliedDaysCount", "createdAt", "updatedAt"]
+    },
+    "EntityNotificationReads": {
+      "title": "EntityNotificationReads",
+      "description": "Per-user read notification IDs scoped strictly to the authenticated entity owner or active staff member.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readIds": { "type": "array", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "readerUid", "readIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user profile with RBAC role."
+    },
+    "/entities/{entityId}": {
+      "schema": { "$ref": "#/entities/EntityProfile" },
+      "description": "Tourism entity profile managed by its owner or NHIMY admins."
+    },
+    "/entities/{entityId}/catalogItems/{itemId}": {
+      "schema": { "$ref": "#/entities/EntityCatalogItem" },
+      "description": "Rooms, house units, excursions, menu dishes, and transport packages."
+    },
+    "/entities/{entityId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/EntityBooking" },
+      "description": "Bookings received by the entity."
+    },
+    "/entities/{entityId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/EntityConversation" },
+      "description": "Tourist conversation summaries for the entity."
+    },
+    "/entities/{entityId}/calendar/{slotId}": {
+      "schema": { "$ref": "#/entities/EntityCalendarSlot" },
+      "description": "Availability and daily price records per date and service."
+    },
+    "/entities/{entityId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/EntityReview" },
+      "description": "Verified reviews and operator replies."
+    },
+    "/tourists/{touristId}": {
+      "schema": { "$ref": "#/entities/TouristProfile" },
+      "description": "Private tourist profile owned strictly by the tourist."
+    },
+    "/tourists/{touristId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/TouristBooking" },
+      "description": "Tourist bookings and saved payment receipts."
+    },
+    "/tourists/{touristId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/TouristConversation" },
+      "description": "Tourist conversations separated by entity."
+    },
+    "/tourists/{touristId}/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/TouristFavorite" },
+      "description": "Saved favorite tourism entities for a tourist."
+    },
+    "/tourists/{touristId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/TouristReview" },
+      "description": "Verified reviews restricted strictly to completed bookings."
+    },
+    "/tourists/{touristId}/journeys/{journeyId}": {
+      "schema": { "$ref": "#/entities/TouristJourneyPlan" },
+      "description": "Persisted 7-step Linha do Turista journey plans."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Internal NHIMY team members with 3-tier access levels and block flag."
+    },
+    "/adminInvites/{inviteKey}": {
+      "schema": { "$ref": "#/entities/AdminInvite" },
+      "description": "Level 1 pre-authorized team member invitations keyed by normalized email."
+    },
+    "/adminTwoFactor/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminTwoFactor" },
+      "description": "Strictly owner-only TOTP 2FA secrets and session verification timestamps for Level 1 and Level 2 admins."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Append-only confidential audit stream accessible exclusively to Level 1."
+    },
+    "/moderationReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Complaints and reported reviews managed by NHIMY admin team."
+    },
+    "/publicEntities/{entityId}": {
+      "schema": { "$ref": "#/entities/PublicEntity" },
+      "description": "Public zero-PII verified tourism entities with valid GPS coordinates."
+    },
+    "/sosAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SosAlert" },
+      "description": "Tourist SOS emergency location alerts dispatched to selected Guide/Entity and NHIMY staff."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/DirectConversation" },
+      "description": "Direct bidirectional tourist-entity conversation threads."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Individual translated messages, comprovativo attachments, and seen timestamps."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/SharedBooking" },
+      "description": "Direct bookings shared between the booking tourist and target entity owner with configured payment method choice."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/VerifiedReview" },
+      "description": "Public verified criteria-based reviews backed by a completed booking and optional entity reply."
+    },
+    "/partnerGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/PartnerGroup" },
+      "description": "Dynamic NHIMY-managed partner group definitions readable publicly and writable strictly by active NHIMY admins."
+    },
+    "/partners/{partnerId}": {
+      "schema": { "$ref": "#/entities/Partner" },
+      "description": "Official NHIMY partner entries with mandatory logos; only active entries with logos are readable publicly and only NHIMY admins can manage them."
+    },
+    "/scheduledReports/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduledReport" },
+      "description": "Scheduled weekly/monthly PDF report configurations managed by Level 1 and Level 2 (Provincial) admins."
+    },
+    "/entityStaffInvites/{emailKey}": {
+      "schema": { "$ref": "#/entities/EntityStaffInvite" },
+      "description": "Single manager/reception staff invitation keyed by normalized email."
+    },
+    "/entities/{entityId}/staffAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/EntityStaffAuditLog" },
+      "description": "Append-only audit history of entity staff management and operations."
+    },
+    "/entities/{entityId}/promotions/{promoId}": {
+      "schema": { "$ref": "#/entities/EntityPromotion" },
+      "description": "Promotions, seasons, and holiday rules linked to the entity calendar."
+    },
+    "/entities/{entityId}/notificationReads/{readerUid}": {
+      "schema": { "$ref": "#/entities/EntityNotificationReads" },
+      "description": "Per-user read notification state isolated per entity and authenticated reader UID."
+    }
+  }
+}

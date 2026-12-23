@@ -1,0 +1,134 @@
+rules_version = '2';
+
+// NHIMY TURISMO — Firebase Cloud Storage Security Rules
+//
+// IMPORTANT ARCHITECTURE NOTE:
+// This project uses a named Firestore database (`ai-studio-nhimyturismo-ffa12884-5f63-46dd-b072-752faeb36445`).
+// Firebase Storage cross-service rules (`firestore.get()` / `firestore.exists()`) only support the `(default)`
+// Firestore database. Therefore, isolation is enforced via:
+//   1. Verified Firebase Auth + strict path-segment ownership (`{ownerUid}`) + immutable custom metadata.
+//   2. Verified bootstrap admin email (`anselmonhimy9@gmail.com`) and optional future Auth Custom Claims
+//      (`adminLevel in [1, 2]` && `twoFactorVerified == true`).
+//   3. Strict Firestore rules gating which URLs can be saved on `/entities/{entityId}` and `/publicEntities/{entityId}`.
+//   4. Strict MIME allowlist, file size caps (8 MB images / 50 MB videos), and disabled directory listing.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global safety net: deny all reads and writes by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFileName(fileName) {
+      return fileName is string
+        && fileName.size() >= 3
+        && fileName.size() <= 140
+        && fileName.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isValidMediaSlot(slot) {
+      return slot in ['cover', 'gallery', 'video', 'house_video', 'dish', 'catalog'];
+    }
+
+    function isBootstrapOwner() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'anselmonhimy9@gmail.com';
+    }
+
+    // Future-ready hook for Admin Level 1/2 custom claims (with verified 2FA)
+    function isClaimedAdminLevel1Or2With2fa() {
+      return isVerifiedUser()
+        && request.auth.token.adminLevel is int
+        && request.auth.token.adminLevel in [1, 2]
+        && request.auth.token.twoFactorVerified == true;
+    }
+
+    function isAuthorizedAdmin() {
+      return isBootstrapOwner() || isClaimedAdminLevel1Or2With2fa();
+    }
+
+    function isAllowedImage() {
+      return request.resource.contentType.matches('^image/(jpeg|png|webp)$')
+        && request.resource.size > 0
+        && request.resource.size <= 8 * 1024 * 1024;
+    }
+
+    function isAllowedVideo() {
+      return request.resource.contentType.matches('^video/(mp4|webm|quicktime)$')
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024;
+    }
+
+    function isAllowedPayloadForSlot(slot) {
+      return (slot in ['cover', 'gallery', 'dish'] && isAllowedImage())
+        || (slot in ['video', 'house_video'] && isAllowedVideo())
+        || (slot == 'catalog' && (isAllowedImage() || isAllowedVideo()));
+    }
+
+    function hasValidOwnershipMetadata(entityId, ownerUid) {
+      return request.resource.metadata is map
+        && request.resource.metadata.entityId == entityId
+        && request.resource.metadata.ownerUid == ownerUid;
+    }
+
+    match /entities/{entityId}/media/{ownerUid}/{slot}/{fileName} {
+      // Public read allowed strictly per-file for entity media assets; listing blocked to prevent enumeration
+      allow get: if isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidMediaSlot(slot)
+        && isValidFileName(fileName);
+
+      allow list: if false;
+
+      // Create: only verified owner matching {ownerUid} (or authorized Admin Level 1/2)
+      allow create: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidMediaSlot(slot)
+        && isValidFileName(fileName)
+        && (request.auth.uid == ownerUid || isAuthorizedAdmin())
+        && isAllowedPayloadForSlot(slot)
+        && hasValidOwnershipMetadata(entityId, ownerUid);
+
+      // Update: prevent ownership hijacking in metadata
+      allow update: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidMediaSlot(slot)
+        && isValidFileName(fileName)
+        && (request.auth.uid == ownerUid || isAuthorizedAdmin())
+        && resource.metadata.ownerUid == ownerUid
+        && resource.metadata.entityId == entityId
+        && isAllowedPayloadForSlot(slot)
+        && hasValidOwnershipMetadata(entityId, ownerUid);
+
+      // Delete: only verified owner matching {ownerUid} (or authorized Admin Level 1/2)
+      allow delete: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidMediaSlot(slot)
+        && isValidFileName(fileName)
+        && (
+          (request.auth.uid == ownerUid && resource.metadata.ownerUid == ownerUid)
+          || isAuthorizedAdmin()
+        );
+    }
+  }
+}

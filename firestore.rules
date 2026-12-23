@@ -1,0 +1,2261 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 160 && key.matches('^[a-zA-Z0-9_.+@\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrapOwnerRaw() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'anselmonhimy9@gmail.com';
+    }
+
+    function hasActiveAdminDoc() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isBlocked == false;
+    }
+
+    function getAdminLevel() {
+      return isBootstrapOwnerRaw()
+        ? 1
+        : (hasActiveAdminDoc()
+            ? get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.level
+            : 0);
+    }
+
+    function isActiveAdminRaw() {
+      return isBootstrapOwnerRaw() || (hasActiveAdminDoc() && getAdminLevel() in [1, 2, 3]);
+    }
+
+    function isAdminLevel1Raw() {
+      return isBootstrapOwnerRaw() || (hasActiveAdminDoc() && getAdminLevel() == 1);
+    }
+
+    function isAdminLevel1Or2Raw() {
+      return isBootstrapOwnerRaw() || (hasActiveAdminDoc() && getAdminLevel() in [1, 2]);
+    }
+
+    function hasVerified2fa() {
+      return exists(/databases/$(database)/documents/adminTwoFactor/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminTwoFactor/$(request.auth.uid)).data.enabled == true
+        && get(/databases/$(database)/documents/adminTwoFactor/$(request.auth.uid)).data.verifiedUntilMs is number
+        && get(/databases/$(database)/documents/adminTwoFactor/$(request.auth.uid)).data.verifiedUntilMs > request.time.toMillis();
+    }
+
+    function isActiveAdmin() {
+      return (isAdminLevel1Or2Raw() && hasVerified2fa())
+        || (hasActiveAdminDoc() && getAdminLevel() == 3);
+    }
+
+    function isAdminLevel1() {
+      return isAdminLevel1Raw() && hasVerified2fa();
+    }
+
+    function isAdminLevel1Or2() {
+      return isAdminLevel1Or2Raw() && hasVerified2fa();
+    }
+
+    function isEntityOwnerDoc(entityId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/entities/$(entityId)) &&
+        get(/databases/$(database)/documents/entities/$(entityId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isEntityStaffDoc(entityId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/entities/$(entityId)) &&
+        ('staffUid' in get(/databases/$(database)/documents/entities/$(entityId)).data) &&
+        ('staffStatus' in get(/databases/$(database)/documents/entities/$(entityId)).data) &&
+        get(/databases/$(database)/documents/entities/$(entityId)).data.staffUid == request.auth.uid &&
+        get(/databases/$(database)/documents/entities/$(entityId)).data.staffStatus == 'active';
+    }
+
+    function isEntityOperatorDoc(entityId) {
+      return isEntityOwnerDoc(entityId) || isEntityStaffDoc(entityId);
+    }
+
+    function matchesEntityOwnerUid(entityId, ownerUid) {
+      return exists(/databases/$(database)/documents/entities/$(entityId)) &&
+        get(/databases/$(database)/documents/entities/$(entityId)).data.ownerUid == ownerUid;
+    }
+
+    function hasPendingEntityStaffInvite(emailLower, entityId) {
+      return request.auth.token.email is string
+        && exists(/databases/$(database)/documents/entityStaffInvites/$(emailLower))
+        && get(/databases/$(database)/documents/entityStaffInvites/$(emailLower)).data.status == 'pending'
+        && get(/databases/$(database)/documents/entityStaffInvites/$(emailLower)).data.entityId == entityId;
+    }
+
+    function isEntityPasswordResolved() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.mustChangePassword != true;
+    }
+
+    function isTouristOwnerDoc(touristId) {
+      return isSignedIn() &&
+        request.auth.uid == touristId &&
+        exists(/databases/$(database)/documents/tourists/$(touristId)) &&
+        get(/databases/$(database)/documents/tourists/$(touristId)).data.uid == request.auth.uid;
+    }
+
+    function isValidStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 120));
+    }
+
+    function isValidPaymentMethodsList(arr) {
+      return arr is list
+        && arr.size() <= 6
+        && arr.hasOnly(['multicaixa_express', 'tpa', 'visa', 'mastercard', 'transferencia', 'local']);
+    }
+
+    function isValidCategory(cat) {
+      return cat is string
+        && cat in ['hoteis', 'alojamentos', 'guias', 'restaurantes', 'transportes_experiencias', 'saude'];
+    }
+
+    function isValidHealthSubcategory(sub) {
+      return sub is string
+        && sub in ['hospital_clinica', 'farmacia', 'dentista', 'otica', 'ambulancia'];
+    }
+
+    function isValidTransportServiceType(kind) {
+      return kind is string
+        && kind in ['transporte_experiencia', 'combustivel'];
+    }
+
+    // Validation blueprint: UserAccount
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'entityId', 'mustChangePassword', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role is string && data.role in ['entity', 'entity_staff', 'tourist']
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: EntityProfile
+    function isValidEntity(data, entityId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'category', 'primaryProvinceId', 'badgeStatus', 'badgeActiveUntil', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'entityEmail', 'mustChangePassword',
+          'name', 'category', 'primaryProvinceId', 'otherProvinces',
+          'municipality', 'referencePoint', 'descriptionPt', 'descriptionEn', 'descriptionFr',
+          'latitude', 'longitude', 'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
+          'badgeStatus', 'badgeActiveUntil', 'paymentMethods', 'paymentInstructions',
+          'basePriceAoa', 'contactPhone', 'openingHours', 'dailyDishName', 'dailyDishPhotoUrl',
+          'dailyDishPriceAoa', 'dailyDishAvailableUntil', 'dailyDishPublishedDate', 'weeklyMenu',
+          'houseFullOrRoomsMode', 'houseVideoUrl', 'houseAmenities', 'houseCheckIn',
+          'houseCheckOut', 'houseSmokingAllowed', 'housePetsAllowed', 'guideAge',
+          'guidePhotoUrl', 'guideLanguages', 'guideZones', 'hotelExtraServices',
+          'transportServiceType', 'fuelTypesAvailable', 'fuelOpen24h',
+          'healthSubcategory', 'healthSpecialties', 'healthEmergency24h', 'healthNightDuty24h',
+          'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
+          'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
+          'isActive', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin', 'verificationStage', 'verificationNote',
+          'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
+          'responseCount', 'totalResponseMs', 'avgResponseMinutes',
+          'staffUid', 'staffEmail', 'staffDisplayName', 'staffStatus', 'staffRoleLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == entityId && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && (!('entityEmail' in data) || (data.entityEmail is string && data.entityEmail.size() <= 160))
+        && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidCategory(data.category)
+        && data.primaryProvinceId is string && data.primaryProvinceId.size() >= 2 && data.primaryProvinceId.size() <= 60
+        && (!('otherProvinces' in data) || isValidStringList(data.otherProvinces, 21))
+        && (!('municipality' in data) || (data.municipality is string && data.municipality.size() <= 120))
+        && (!('referencePoint' in data) || (data.referencePoint is string && data.referencePoint.size() <= 250))
+        && (!('descriptionPt' in data) || (data.descriptionPt is string && data.descriptionPt.size() <= 1500))
+        && (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 1500))
+        && (!('descriptionFr' in data) || (data.descriptionFr is string && data.descriptionFr.size() <= 1500))
+        && (!('latitude' in data) || data.latitude is number)
+        && (!('longitude' in data) || data.longitude is number)
+        && (!('entrancePhotoUrl' in data) || (data.entrancePhotoUrl is string && data.entrancePhotoUrl.size() <= 600))
+        && (!('galleryPhotos' in data) || (data.galleryPhotos is list && data.galleryPhotos.size() <= 10))
+        && (!('promoVideoUrl' in data) || (data.promoVideoUrl is string && data.promoVideoUrl.size() <= 600))
+        && data.badgeStatus is string && data.badgeStatus in ['pending', 'active', 'expired']
+        && data.badgeActiveUntil is string && data.badgeActiveUntil.size() <= 40
+        && (!('paymentMethods' in data) || isValidPaymentMethodsList(data.paymentMethods))
+        && (!('paymentInstructions' in data) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 400))
+        && (!('basePriceAoa' in data) || (data.basePriceAoa is number && data.basePriceAoa >= 0))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 120))
+        && (!('dailyDishName' in data) || (data.dailyDishName is string && data.dailyDishName.size() <= 120))
+        && (!('dailyDishPhotoUrl' in data) || (data.dailyDishPhotoUrl is string && data.dailyDishPhotoUrl.size() <= 600))
+        && (!('dailyDishPriceAoa' in data) || (data.dailyDishPriceAoa is number && data.dailyDishPriceAoa >= 0))
+        && (!('dailyDishAvailableUntil' in data) || (data.dailyDishAvailableUntil is string && data.dailyDishAvailableUntil.size() <= 20))
+        && (!('dailyDishPublishedDate' in data) || (data.dailyDishPublishedDate is string && data.dailyDishPublishedDate.size() <= 20))
+        && (!('weeklyMenu' in data) || (data.weeklyMenu is list && data.weeklyMenu.size() <= 7))
+        && (!('houseFullOrRoomsMode' in data) || (data.houseFullOrRoomsMode is string && data.houseFullOrRoomsMode in ['full_house', 'rooms', 'both']))
+        && (!('houseVideoUrl' in data) || (data.houseVideoUrl is string && data.houseVideoUrl.size() <= 600))
+        && (!('houseAmenities' in data) || isValidStringList(data.houseAmenities, 20))
+        && (!('houseCheckIn' in data) || (data.houseCheckIn is string && data.houseCheckIn.size() <= 20))
+        && (!('houseCheckOut' in data) || (data.houseCheckOut is string && data.houseCheckOut.size() <= 20))
+        && (!('houseSmokingAllowed' in data) || data.houseSmokingAllowed is bool)
+        && (!('housePetsAllowed' in data) || data.housePetsAllowed is bool)
+        && (!('guideAge' in data) || (data.guideAge is number && data.guideAge >= 18 && data.guideAge <= 100))
+        && (!('guidePhotoUrl' in data) || (data.guidePhotoUrl is string && data.guidePhotoUrl.size() <= 600))
+        && (!('guideLanguages' in data) || isValidStringList(data.guideLanguages, 12))
+        && (!('guideZones' in data) || isValidStringList(data.guideZones, 21))
+        && (!('hotelExtraServices' in data) || isValidStringList(data.hotelExtraServices, 15))
+        && (!('transportServiceType' in data) || isValidTransportServiceType(data.transportServiceType))
+        && (!('fuelTypesAvailable' in data) || isValidStringList(data.fuelTypesAvailable, 12))
+        && (!('fuelOpen24h' in data) || data.fuelOpen24h is bool)
+        && (!('healthSubcategory' in data) || isValidHealthSubcategory(data.healthSubcategory))
+        && (!('healthSpecialties' in data) || isValidStringList(data.healthSpecialties, 20))
+        && (!('healthEmergency24h' in data) || data.healthEmergency24h is bool)
+        && (!('healthNightDuty24h' in data) || data.healthNightDuty24h is bool)
+        && (!('healthDeliveryAvailable' in data) || data.healthDeliveryAvailable is bool)
+        && (!('healthOpticalServices' in data) || isValidStringList(data.healthOpticalServices, 20))
+        && (!('healthAmbulanceVehicleType' in data) || (data.healthAmbulanceVehicleType is string && data.healthAmbulanceVehicleType.size() <= 120))
+        && (!('healthAmbulanceEquipment' in data) || isValidStringList(data.healthAmbulanceEquipment, 20))
+        && (!('healthCoverageZones' in data) || isValidStringList(data.healthCoverageZones, 21))
+        && (!('healthPricePerKmAoa' in data) || (data.healthPricePerKmAoa is number && data.healthPricePerKmAoa >= 0))
+        && (!('isActive' in data) || data.isActive is bool)
+        && (!('gpsMethod' in data) || (data.gpsMethod is string && data.gpsMethod in ['presencial', 'painel', 'endereco']))
+        && (!('hasValidGps' in data) || data.hasValidGps is bool)
+        && (!('gpsConfirmedByAdmin' in data) || data.gpsConfirmedByAdmin is bool)
+        && (!('verificationStage' in data) || (data.verificationStage is string && data.verificationStage in ['pending_visit', 'docs_checked', 'gps_verified', 'approved', 'rejected']))
+        && (!('verificationNote' in data) || (data.verificationNote is string && data.verificationNote.size() <= 400))
+        && (!('badgeProposal' in data) || (data.badgeProposal is string && data.badgeProposal in ['none', 'grant', 'remove']))
+        && (!('badgeProposalReason' in data) || (data.badgeProposalReason is string && data.badgeProposalReason.size() <= 300))
+        && (!('badgeProposedByUid' in data) || (data.badgeProposedByUid is string && data.badgeProposedByUid.size() <= 128))
+        && (!('responseCount' in data) || (data.responseCount is number && data.responseCount >= 0))
+        && (!('totalResponseMs' in data) || (data.totalResponseMs is number && data.totalResponseMs >= 0))
+        && (!('avgResponseMinutes' in data) || (data.avgResponseMinutes is number && data.avgResponseMinutes >= 0))
+        && (!('staffUid' in data) || (data.staffUid is string && data.staffUid.size() <= 128))
+        && (!('staffEmail' in data) || (data.staffEmail is string && data.staffEmail.size() <= 160))
+        && (!('staffDisplayName' in data) || (data.staffDisplayName is string && data.staffDisplayName.size() <= 120))
+        && (!('staffStatus' in data) || (data.staffStatus is string && data.staffStatus in ['none', 'invited', 'active', 'revoked']))
+        && (!('staffRoleLabel' in data) || (data.staffRoleLabel is string && data.staffRoleLabel in ['gerente', 'rececao']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicEntity(data, entityId) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'primaryProvinceId', 'latitude', 'longitude',
+          'hasValidGps', 'gpsConfirmedByAdmin', 'gpsMethod', 'badgeStatus', 'isActive', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'name', 'category', 'primaryProvinceId', 'otherProvinces', 'municipality',
+          'referencePoint', 'descriptionPt', 'descriptionEn', 'descriptionFr',
+          'latitude', 'longitude', 'hasValidGps', 'gpsConfirmedByAdmin',
+          'gpsMethod', 'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
+          'badgeStatus', 'badgeActiveUntil',
+          'paymentMethods', 'paymentInstructions', 'basePriceAoa', 'contactPhone',
+          'openingHours', 'dailyDishName', 'dailyDishPhotoUrl', 'dailyDishPriceAoa',
+          'dailyDishAvailableUntil', 'dailyDishPublishedDate', 'weeklyMenu',
+          'houseFullOrRoomsMode', 'houseVideoUrl', 'houseAmenities', 'houseCheckIn',
+          'houseCheckOut', 'houseSmokingAllowed', 'housePetsAllowed',
+          'guideAge', 'guideLanguages', 'guideZones', 'hotelExtraServices',
+          'transportServiceType', 'fuelTypesAvailable', 'fuelOpen24h',
+          'healthSubcategory', 'healthSpecialties', 'healthEmergency24h', 'healthNightDuty24h',
+          'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
+          'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
+          'isActive', 'responseCount', 'totalResponseMs', 'avgResponseMinutes', 'updatedAt'
+        ])
+        && data.id is string && data.id == entityId && isValidId(data.id)
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidCategory(data.category)
+        && data.primaryProvinceId is string && data.primaryProvinceId.size() >= 2 && data.primaryProvinceId.size() <= 60
+        && (!('otherProvinces' in data) || isValidStringList(data.otherProvinces, 21))
+        && (!('municipality' in data) || (data.municipality is string && data.municipality.size() <= 120))
+        && (!('referencePoint' in data) || (data.referencePoint is string && data.referencePoint.size() <= 250))
+        && (!('descriptionPt' in data) || (data.descriptionPt is string && data.descriptionPt.size() <= 1500))
+        && (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 1500))
+        && (!('descriptionFr' in data) || (data.descriptionFr is string && data.descriptionFr.size() <= 1500))
+        && data.latitude is number
+        && data.longitude is number
+        && data.hasValidGps == true
+        && data.gpsConfirmedByAdmin is bool
+        && data.gpsMethod is string && data.gpsMethod in ['presencial', 'painel', 'endereco']
+        && (!('entrancePhotoUrl' in data) || (data.entrancePhotoUrl is string && data.entrancePhotoUrl.size() <= 600))
+        && (!('galleryPhotos' in data) || (data.galleryPhotos is list && data.galleryPhotos.size() <= 10))
+        && (!('promoVideoUrl' in data) || (data.promoVideoUrl is string && data.promoVideoUrl.size() <= 600))
+        && data.badgeStatus is string && data.badgeStatus in ['pending', 'active', 'expired']
+        && (!('badgeActiveUntil' in data) || (data.badgeActiveUntil is string && data.badgeActiveUntil.size() <= 40))
+        && (!('paymentMethods' in data) || isValidPaymentMethodsList(data.paymentMethods))
+        && (!('paymentInstructions' in data) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 400))
+        && (!('basePriceAoa' in data) || (data.basePriceAoa is number && data.basePriceAoa >= 0))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 120))
+        && (!('dailyDishName' in data) || (data.dailyDishName is string && data.dailyDishName.size() <= 120))
+        && (!('dailyDishPhotoUrl' in data) || (data.dailyDishPhotoUrl is string && data.dailyDishPhotoUrl.size() <= 600))
+        && (!('dailyDishPriceAoa' in data) || (data.dailyDishPriceAoa is number && data.dailyDishPriceAoa >= 0))
+        && (!('dailyDishAvailableUntil' in data) || (data.dailyDishAvailableUntil is string && data.dailyDishAvailableUntil.size() <= 20))
+        && (!('dailyDishPublishedDate' in data) || (data.dailyDishPublishedDate is string && data.dailyDishPublishedDate.size() <= 20))
+        && (!('weeklyMenu' in data) || (data.weeklyMenu is list && data.weeklyMenu.size() <= 7))
+        && (!('houseFullOrRoomsMode' in data) || (data.houseFullOrRoomsMode is string && data.houseFullOrRoomsMode in ['full_house', 'rooms', 'both']))
+        && (!('houseVideoUrl' in data) || (data.houseVideoUrl is string && data.houseVideoUrl.size() <= 600))
+        && (!('houseAmenities' in data) || isValidStringList(data.houseAmenities, 20))
+        && (!('houseCheckIn' in data) || (data.houseCheckIn is string && data.houseCheckIn.size() <= 20))
+        && (!('houseCheckOut' in data) || (data.houseCheckOut is string && data.houseCheckOut.size() <= 20))
+        && (!('houseSmokingAllowed' in data) || data.houseSmokingAllowed is bool)
+        && (!('housePetsAllowed' in data) || data.housePetsAllowed is bool)
+        && (!('guideAge' in data) || (data.guideAge is number && data.guideAge >= 18 && data.guideAge <= 100))
+        && (!('guideLanguages' in data) || isValidStringList(data.guideLanguages, 12))
+        && (!('guideZones' in data) || isValidStringList(data.guideZones, 21))
+        && (!('hotelExtraServices' in data) || isValidStringList(data.hotelExtraServices, 15))
+        && (!('transportServiceType' in data) || isValidTransportServiceType(data.transportServiceType))
+        && (!('fuelTypesAvailable' in data) || isValidStringList(data.fuelTypesAvailable, 12))
+        && (!('fuelOpen24h' in data) || data.fuelOpen24h is bool)
+        && (!('healthSubcategory' in data) || isValidHealthSubcategory(data.healthSubcategory))
+        && (!('healthSpecialties' in data) || isValidStringList(data.healthSpecialties, 20))
+        && (!('healthEmergency24h' in data) || data.healthEmergency24h is bool)
+        && (!('healthNightDuty24h' in data) || data.healthNightDuty24h is bool)
+        && (!('healthDeliveryAvailable' in data) || data.healthDeliveryAvailable is bool)
+        && (!('healthOpticalServices' in data) || isValidStringList(data.healthOpticalServices, 20))
+        && (!('healthAmbulanceVehicleType' in data) || (data.healthAmbulanceVehicleType is string && data.healthAmbulanceVehicleType.size() <= 120))
+        && (!('healthAmbulanceEquipment' in data) || isValidStringList(data.healthAmbulanceEquipment, 20))
+        && (!('healthCoverageZones' in data) || isValidStringList(data.healthCoverageZones, 21))
+        && (!('healthPricePerKmAoa' in data) || (data.healthPricePerKmAoa is number && data.healthPricePerKmAoa >= 0))
+        && data.isActive is bool
+        && (!('responseCount' in data) || (data.responseCount is number && data.responseCount >= 0))
+        && (!('totalResponseMs' in data) || (data.totalResponseMs is number && data.totalResponseMs >= 0))
+        && (!('avgResponseMinutes' in data) || (data.avgResponseMinutes is number && data.avgResponseMinutes >= 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSosAlert(data, alertId) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'senderName', 'senderEmail', 'latitude', 'longitude',
+          'accuracyMeters', 'locationSource', 'zoneLabel', 'provinceId',
+          'targetEntityId', 'targetEntityName', 'targetEntityOwnerUid',
+          'note', 'status', 'responderNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderUid', 'senderName', 'senderEmail', 'latitude', 'longitude',
+          'accuracyMeters', 'locationSource', 'zoneLabel', 'provinceId',
+          'targetEntityId', 'targetEntityName', 'targetEntityOwnerUid', 'requestType',
+          'note', 'status', 'responderNote', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == alertId && isValidId(data.id)
+        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.senderEmail is string && data.senderEmail.size() <= 160
+        && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+        && data.accuracyMeters is number && data.accuracyMeters >= 0
+        && data.locationSource is string && data.locationSource in ['gps', 'manual']
+        && data.zoneLabel is string && data.zoneLabel.size() >= 1 && data.zoneLabel.size() <= 160
+        && data.provinceId is string && data.provinceId.size() >= 1 && data.provinceId.size() <= 60
+        && data.targetEntityId is string && data.targetEntityId.size() <= 128
+        && data.targetEntityName is string && data.targetEntityName.size() <= 140
+        && data.targetEntityOwnerUid is string && data.targetEntityOwnerUid.size() <= 128
+        && (!('requestType' in data) || (data.requestType is string && data.requestType in ['sos', 'care_request']))
+        && data.note is string && data.note.size() <= 500
+        && data.status is string && data.status in ['open', 'acknowledged', 'resolved']
+        && data.responderNote is string && data.responderNote.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: CatalogItem
+    function isValidCatalogItem(data, entityId) {
+      return data.keys().hasAll(['entityId', 'ownerUid', 'itemType', 'title', 'priceAoa', 'isAvailable', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'entityId', 'ownerUid', 'itemType', 'title', 'description', 'photoUrl', 'videoUrl',
+          'priceAoa', 'capacity', 'isAvailable', 'duration', 'driverName', 'vehicleInfo',
+          'gpsStartLat', 'gpsStartLng', 'gpsStartLabel', 'gpsEndLat', 'gpsEndLng', 'gpsEndLabel',
+          'healthSubcategory', 'healthEquipment', 'healthCoverageArea',
+          'healthEmergency24h', 'healthDeliveryAvailable', 'healthPricePerKmAoa',
+          'createdAt', 'updatedAt'
+        ])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && (data.ownerUid == request.auth.uid || matchesEntityOwnerUid(entityId, data.ownerUid)) && data.ownerUid.size() <= 128
+        && data.itemType is string && data.itemType in ['room', 'house_unit', 'excursion', 'dish', 'transport_package', 'health_service']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 600))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 600))
+        && data.priceAoa is number && data.priceAoa >= 0
+        && (!('capacity' in data) || (data.capacity is number && data.capacity >= 1 && data.capacity <= 100))
+        && data.isAvailable is bool
+        && (!('duration' in data) || (data.duration is string && data.duration.size() <= 80))
+        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
+        && (!('vehicleInfo' in data) || (data.vehicleInfo is string && data.vehicleInfo.size() <= 140))
+        && (!('gpsStartLat' in data) || data.gpsStartLat is number)
+        && (!('gpsStartLng' in data) || data.gpsStartLng is number)
+        && (!('gpsStartLabel' in data) || (data.gpsStartLabel is string && data.gpsStartLabel.size() <= 140))
+        && (!('gpsEndLat' in data) || data.gpsEndLat is number)
+        && (!('gpsEndLng' in data) || data.gpsEndLng is number)
+        && (!('gpsEndLabel' in data) || (data.gpsEndLabel is string && data.gpsEndLabel.size() <= 140))
+        && (!('healthSubcategory' in data) || isValidHealthSubcategory(data.healthSubcategory))
+        && (!('healthEquipment' in data) || (data.healthEquipment is string && data.healthEquipment.size() <= 200))
+        && (!('healthCoverageArea' in data) || (data.healthCoverageArea is string && data.healthCoverageArea.size() <= 160))
+        && (!('healthEmergency24h' in data) || data.healthEmergency24h is bool)
+        && (!('healthDeliveryAvailable' in data) || data.healthDeliveryAvailable is bool)
+        && (!('healthPricePerKmAoa' in data) || (data.healthPricePerKmAoa is number && data.healthPricePerKmAoa >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: Entity Booking
+    function isValidBooking(data, entityId) {
+      return data.keys().hasAll(['entityId', 'ownerUid', 'touristName', 'serviceName', 'totalAoa', 'status', 'createdDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'entityId', 'ownerUid', 'touristName', 'touristCountry', 'serviceName',
+          'checkInDate', 'checkOutDate', 'totalAoa', 'status', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && (data.ownerUid == request.auth.uid || matchesEntityOwnerUid(entityId, data.ownerUid)) && data.ownerUid.size() <= 128
+        && data.touristName is string && data.touristName.size() >= 1 && data.touristName.size() <= 120
+        && (!('touristCountry' in data) || (data.touristCountry is string && data.touristCountry.size() <= 80))
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 140
+        && (!('checkInDate' in data) || (data.checkInDate is string && data.checkInDate.size() <= 20))
+        && (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 20))
+        && data.totalAoa is number && data.totalAoa >= 0
+        && data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled']
+        && data.createdDate is string && data.createdDate.size() >= 4 && data.createdDate.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: Entity Conversation
+    function isValidConversation(data, entityId) {
+      return data.keys().hasAll(['entityId', 'ownerUid', 'touristName', 'touristCountry', 'touristLanguage', 'unreadCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'entityId', 'ownerUid', 'touristName', 'touristPhotoUrl', 'touristCountry',
+          'touristLanguage', 'lastMessagePreview', 'unreadCount', 'createdAt', 'updatedAt'
+        ])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128
+        && data.touristName is string && data.touristName.size() >= 1 && data.touristName.size() <= 120
+        && (!('touristPhotoUrl' in data) || (data.touristPhotoUrl is string && data.touristPhotoUrl.size() <= 600))
+        && data.touristCountry is string && data.touristCountry.size() >= 1 && data.touristCountry.size() <= 80
+        && data.touristLanguage is string && data.touristLanguage.size() >= 1 && data.touristLanguage.size() <= 40
+        && (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 400))
+        && data.unreadCount is number && data.unreadCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: CalendarSlot
+    function isValidCalendarSlot(data, entityId) {
+      return data.keys().hasAll(['entityId', 'ownerUid', 'date', 'serviceItemId', 'status', 'priceAoa', 'updatedAt'])
+        && data.keys().hasOnly(['entityId', 'ownerUid', 'date', 'serviceItemId', 'serviceLabel', 'status', 'priceAoa', 'note', 'updatedAt'])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && (data.ownerUid == request.auth.uid || matchesEntityOwnerUid(entityId, data.ownerUid)) && data.ownerUid.size() <= 128
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 20
+        && data.serviceItemId is string && data.serviceItemId.size() >= 1 && data.serviceItemId.size() <= 128
+        && (!('serviceLabel' in data) || (data.serviceLabel is string && data.serviceLabel.size() <= 120))
+        && data.status is string && data.status in ['available', 'limited', 'occupied']
+        && data.priceAoa is number && data.priceAoa >= 0
+        && (!('note' in data) || (data.note is string && data.note.size() <= 160))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityNotificationReads(data, entityId, readerUid) {
+      return data.keys().hasAll(['entityId', 'readerUid', 'readIds', 'updatedAt'])
+        && data.keys().hasOnly(['entityId', 'readerUid', 'readIds', 'updatedAt'])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.readerUid is string && data.readerUid == readerUid && data.readerUid == request.auth.uid && isValidId(data.readerUid)
+        && data.readIds is list && data.readIds.size() <= 200
+        && (data.readIds.size() == 0 || (data.readIds[0] is string && data.readIds[0].size() <= 160))
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: Entity Review
+    function isValidReview(data, entityId) {
+      return data.keys().hasAll(['entityId', 'ownerUid', 'touristName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['entityId', 'ownerUid', 'touristName', 'rating', 'comment', 'replyText', 'repliedAt', 'createdAt', 'updatedAt'])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128
+        && data.touristName is string && data.touristName.size() >= 1 && data.touristName.size() <= 120
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 800
+        && (!('replyText' in data) || (data.replyText is string && data.replyText.size() <= 600))
+        && (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: Tourist Area (Tela 5)
+    // ==========================================
+
+    function isValidTouristProfile(data, touristId) {
+      return data.keys().hasAll(['uid', 'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'visitsCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'visitsCount', 'lastVisitBookingId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == touristId && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.photoUrl is string && data.photoUrl.size() <= 120000
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 80
+        && data.preferredLanguage is string && data.preferredLanguage in ['pt', 'en', 'fr']
+        && data.gpsSharingEnabled is bool
+        && data.visitsCount is number && data.visitsCount >= 0
+        && (!('lastVisitBookingId' in data) || (data.lastVisitBookingId is string && isValidId(data.lastVisitBookingId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isTouristProfileComplete(uid) {
+      return isSignedIn()
+        && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/tourists/$(uid))
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.fullName is string
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.fullName.size() >= 2
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.photoUrl is string
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.photoUrl.size() >= 5
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.country is string
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.country.size() >= 2
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.preferredLanguage in ['pt', 'en', 'fr'];
+    }
+
+    function isValidTouristBooking(data, touristId) {
+      return data.keys().hasAll([
+          'touristUid', 'entityId', 'entityName', 'category', 'provinceName',
+          'serviceName', 'checkInDate', 'checkOutDate', 'totalAoa', 'status',
+          'receiptReference', 'receiptUrl', 'usedForTrip', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'entityId', 'entityName', 'category', 'provinceName',
+          'serviceName', 'checkInDate', 'checkOutDate', 'totalAoa', 'status',
+          'receiptReference', 'receiptUrl', 'usedForTrip', 'createdAt', 'updatedAt'
+        ])
+        && data.touristUid is string && data.touristUid == touristId && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && isValidCategory(data.category)
+        && data.provinceName is string && data.provinceName.size() >= 1 && data.provinceName.size() <= 80
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 140
+        && data.checkInDate is string && data.checkInDate.size() >= 4 && data.checkInDate.size() <= 20
+        && data.checkOutDate is string && data.checkOutDate.size() >= 4 && data.checkOutDate.size() <= 20
+        && data.totalAoa is number && data.totalAoa >= 0
+        && data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled']
+        && data.receiptReference is string && data.receiptReference.size() <= 120
+        && data.receiptUrl is string && data.receiptUrl.size() <= 600 && (data.receiptUrl == '' || data.receiptUrl.matches('^https?://.+'))
+        && data.usedForTrip is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTouristConversation(data, touristId) {
+      return data.keys().hasAll([
+          'touristUid', 'entityId', 'entityName', 'entityCategory',
+          'entityPhotoUrl', 'lastMessagePreview', 'unreadCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'entityId', 'entityName', 'entityCategory',
+          'entityPhotoUrl', 'lastMessagePreview', 'unreadCount', 'createdAt', 'updatedAt'
+        ])
+        && data.touristUid is string && data.touristUid == touristId && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && isValidCategory(data.entityCategory)
+        && data.entityPhotoUrl is string && data.entityPhotoUrl.size() <= 600
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 400
+        && data.unreadCount is number && data.unreadCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTouristFavorite(data, touristId) {
+      return data.keys().hasAll([
+          'touristUid', 'entityId', 'entityName', 'category',
+          'provinceId', 'provinceName', 'photoUrl', 'basePriceAoa', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'entityId', 'entityName', 'category',
+          'provinceId', 'provinceName', 'photoUrl', 'basePriceAoa', 'createdAt'
+        ])
+        && data.touristUid is string && data.touristUid == touristId && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && isValidCategory(data.category)
+        && data.provinceId is string && data.provinceId.size() >= 2 && data.provinceId.size() <= 60
+        && data.provinceName is string && data.provinceName.size() >= 2 && data.provinceName.size() <= 80
+        && data.photoUrl is string && data.photoUrl.size() <= 600
+        && data.basePriceAoa is number && data.basePriceAoa >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTouristReview(data, touristId) {
+      return data.keys().hasAll([
+          'touristUid', 'bookingId', 'entityId', 'entityName', 'rating', 'comment', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'bookingId', 'entityId', 'entityName', 'rating', 'comment', 'createdAt'
+        ])
+        && data.touristUid is string && data.touristUid == touristId && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.bookingId is string && isValidId(data.bookingId)
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 800
+        && data.createdAt is timestamp;
+    }
+
+    function hasCompletedTouristBooking(touristId, bookingId, entityId) {
+      return exists(/databases/$(database)/documents/tourists/$(touristId)/bookings/$(bookingId)) &&
+        get(/databases/$(database)/documents/tourists/$(touristId)/bookings/$(bookingId)).data.touristUid == request.auth.uid &&
+        get(/databases/$(database)/documents/tourists/$(touristId)/bookings/$(bookingId)).data.entityId == entityId &&
+        get(/databases/$(database)/documents/tourists/$(touristId)/bookings/$(bookingId)).data.status == 'completed' &&
+        get(/databases/$(database)/documents/tourists/$(touristId)/bookings/$(bookingId)).data.usedForTrip == true;
+    }
+
+    function isValidTouristJourneyPlan(data, touristId) {
+      return data.keys().hasAll([
+          'touristUid', 'arrivalDate', 'airport', 'arrivalTime', 'destinationProvinceId',
+          'selectedTransportId', 'selectedTransportName', 'checkInDate', 'checkOutDate',
+          'selectedStayId', 'selectedStayName', 'interests', 'suggestedItineraryAccepted',
+          'customActivities', 'returnDate', 'selectedReturnTransportId', 'selectedReturnTransportName',
+          'wantsAirportGuide', 'selectedAirportGuideId', 'selectedAirportGuideName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'arrivalDate', 'airport', 'arrivalTime', 'destinationProvinceId',
+          'selectedTransportId', 'selectedTransportName', 'checkInDate', 'checkOutDate',
+          'selectedStayId', 'selectedStayName', 'interests', 'suggestedItineraryAccepted',
+          'customActivities', 'returnDate', 'selectedReturnTransportId', 'selectedReturnTransportName',
+          'wantsAirportGuide', 'selectedAirportGuideId', 'selectedAirportGuideName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.touristUid is string && data.touristUid == touristId && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.arrivalDate is string && data.arrivalDate.size() <= 20
+        && data.airport is string && data.airport.size() <= 120
+        && data.arrivalTime is string && data.arrivalTime.size() <= 20
+        && data.destinationProvinceId is string && data.destinationProvinceId.size() <= 60
+        && data.selectedTransportId is string && data.selectedTransportId.size() <= 128
+        && data.selectedTransportName is string && data.selectedTransportName.size() <= 140
+        && data.checkInDate is string && data.checkInDate.size() <= 20
+        && data.checkOutDate is string && data.checkOutDate.size() <= 20
+        && data.selectedStayId is string && data.selectedStayId.size() <= 128
+        && data.selectedStayName is string && data.selectedStayName.size() <= 140
+        && isValidStringList(data.interests, 10)
+        && data.suggestedItineraryAccepted is bool
+        && isValidStringList(data.customActivities, 10)
+        && data.returnDate is string && data.returnDate.size() <= 20
+        && data.selectedReturnTransportId is string && data.selectedReturnTransportId.size() <= 128
+        && data.selectedReturnTransportName is string && data.selectedReturnTransportName.size() <= 140
+        && data.wantsAirportGuide is bool
+        && data.selectedAirportGuideId is string && data.selectedAirportGuideId.size() <= 128
+        && data.selectedAirportGuideName is string && data.selectedAirportGuideName.size() <= 140
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: NHIMY Admin (Tela 6)
+    // ==========================================
+
+    function isValidAdminMember(data, adminId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'level', 'isBlocked',
+          'invitedByUid', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'level', 'isBlocked',
+          'invitedByUid', 'twoFactorEnabled', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == adminId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.level is number && data.level in [1, 2, 3]
+        && data.isBlocked is bool
+        && data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128
+        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
+        && data.lastLoginAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminInvite(data, inviteKey) {
+      return data.keys().hasAll(['email', 'displayName', 'level', 'revoked', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'level', 'revoked', 'invitedByUid',
+          'emailDeliveryStatus', 'emailDeliveryError', 'emailLastAttemptAtMs', 'emailSentAtMs', 'inviteUrl',
+          'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.lower() == inviteKey && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.level is number && data.level in [1, 2, 3]
+        && data.revoked is bool
+        && data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128
+        && (!('emailDeliveryStatus' in data) || (data.emailDeliveryStatus is string && data.emailDeliveryStatus in ['pending', 'sent', 'failed']))
+        && (!('emailDeliveryError' in data) || (data.emailDeliveryError is string && data.emailDeliveryError.size() <= 500))
+        && (!('emailLastAttemptAtMs' in data) || (data.emailLastAttemptAtMs is number && data.emailLastAttemptAtMs >= 0))
+        && (!('emailSentAtMs' in data) || (data.emailSentAtMs is number && data.emailSentAtMs >= 0))
+        && (!('inviteUrl' in data) || (data.inviteUrl is string && data.inviteUrl.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminTwoFactor(data, adminId) {
+      return data.keys().hasAll([
+          'uid', 'enabled', 'totpSecret', 'verifiedAtMs', 'verifiedUntilMs',
+          'verificationProof', 'lastVerifiedStep', 'enrolledAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'enabled', 'totpSecret', 'verifiedAtMs', 'verifiedUntilMs',
+          'verificationProof', 'lastVerifiedStep', 'enrolledAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == adminId && isValidId(data.uid)
+        && data.enabled is bool
+        && data.totpSecret is string && data.totpSecret.size() >= 16 && data.totpSecret.size() <= 64
+        && data.verifiedAtMs is number && data.verifiedAtMs >= 0
+        && data.verifiedUntilMs is number && data.verifiedUntilMs >= 0 && data.verifiedUntilMs <= request.time.toMillis() + 28860000
+        && data.verificationProof is string && data.verificationProof.size() <= 128
+        && data.lastVerifiedStep is number && data.lastVerifiedStep >= 0
+        && data.enrolledAtMs is number && data.enrolledAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorName', 'actorLevel',
+          'actionType', 'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorName', 'actorLevel',
+          'actionType', 'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorLevel is number && data.actorLevel in [1, 2, 3]
+        && data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 60
+        && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidModerationReport(data) {
+      return data.keys().hasAll([
+          'targetEntityId', 'targetEntityName', 'sourceType', 'reporterLabel',
+          'reason', 'status', 'operationalNote', 'resolutionNote',
+          'createdByUid', 'resolvedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'targetEntityId', 'targetEntityName', 'sourceType', 'reporterLabel',
+          'reason', 'status', 'operationalNote', 'resolutionNote',
+          'createdByUid', 'resolvedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.targetEntityId is string && isValidId(data.targetEntityId)
+        && data.targetEntityName is string && data.targetEntityName.size() >= 1 && data.targetEntityName.size() <= 140
+        && data.sourceType is string && data.sourceType in ['complaint', 'review']
+        && data.reporterLabel is string && data.reporterLabel.size() >= 1 && data.reporterLabel.size() <= 120
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 600
+        && data.status is string && data.status in ['open', 'under_review', 'resolved', 'dismissed']
+        && data.operationalNote is string && data.operationalNote.size() <= 400
+        && data.resolutionNote is string && data.resolutionNote.size() <= 400
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.resolvedByUid is string && data.resolvedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: Direct Chat & Auto Translation (Fase 9)
+    // ==========================================
+
+    function isValidDirectConversation(data, convId) {
+      return data.keys().hasAll([
+          'id', 'touristUid', 'entityId', 'entityOwnerUid',
+          'touristName', 'touristPhotoUrl', 'touristCountry', 'touristLanguage', 'touristVisitsCount',
+          'entityName', 'entityCategory', 'entityPhotoUrl', 'entityProvinceName',
+          'lastMessagePreview', 'lastMessageSenderRole', 'lastMessageAtMs',
+          'unreadForTourist', 'unreadForEntity', 'awaitingEntityReplySinceMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'touristUid', 'entityId', 'entityOwnerUid',
+          'touristName', 'touristPhotoUrl', 'touristCountry', 'touristLanguage', 'touristVisitsCount',
+          'entityName', 'entityCategory', 'entityPhotoUrl', 'entityProvinceName',
+          'lastMessagePreview', 'lastMessageSenderRole', 'lastMessageAtMs',
+          'unreadForTourist', 'unreadForEntity', 'awaitingEntityReplySinceMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == convId && isValidId(data.id)
+        && data.touristUid is string && isValidId(data.touristUid)
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityOwnerUid is string && isValidId(data.entityOwnerUid)
+        && data.touristName is string && data.touristName.size() >= 2 && data.touristName.size() <= 120
+        && data.touristPhotoUrl is string && data.touristPhotoUrl.size() >= 5 && data.touristPhotoUrl.size() <= 120000
+        && data.touristCountry is string && data.touristCountry.size() >= 2 && data.touristCountry.size() <= 80
+        && data.touristLanguage is string && data.touristLanguage in ['pt', 'en', 'fr']
+        && data.touristVisitsCount is number && data.touristVisitsCount >= 0
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && isValidCategory(data.entityCategory)
+        && data.entityPhotoUrl is string && data.entityPhotoUrl.size() <= 600
+        && data.entityProvinceName is string && data.entityProvinceName.size() >= 1 && data.entityProvinceName.size() <= 80
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500
+        && data.lastMessageSenderRole is string && data.lastMessageSenderRole in ['tourist', 'entity']
+        && data.lastMessageAtMs is number && data.lastMessageAtMs >= 0
+        && data.unreadForTourist is number && data.unreadForTourist >= 0
+        && data.unreadForEntity is number && data.unreadForEntity >= 0
+        && data.awaitingEntityReplySinceMs is number && data.awaitingEntityReplySinceMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTranslationsMap(tr) {
+      return tr is map
+        && tr.keys().hasAll(['pt', 'en', 'fr'])
+        && tr.keys().hasOnly(['pt', 'en', 'fr'])
+        && tr.pt is string && tr.pt.size() <= 4000
+        && tr.en is string && tr.en.size() <= 4000
+        && tr.fr is string && tr.fr.size() <= 4000;
+    }
+
+    function isValidDirectMessage(data, convId, msgId) {
+      return data.keys().hasAll([
+          'id', 'conversationId', 'senderRole', 'senderUid',
+          'originalText', 'originalLang', 'translations', 'translationStatus',
+          'translationError', 'attachmentName', 'attachmentMimeType', 'attachmentDataUrl',
+          'seenByRecipient', 'seenAtMs', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'conversationId', 'senderRole', 'senderUid',
+          'originalText', 'originalLang', 'translations', 'translationStatus',
+          'translationError', 'attachmentName', 'attachmentMimeType', 'attachmentDataUrl',
+          'seenByRecipient', 'seenAtMs', 'createdAtMs', 'createdAt'
+        ])
+        && data.id is string && data.id == msgId && isValidId(data.id)
+        && data.conversationId is string && data.conversationId == convId && isValidId(data.conversationId)
+        && data.senderRole is string && data.senderRole in ['tourist', 'entity']
+        && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+        && data.originalText is string && data.originalText.size() <= 2000
+        && data.originalLang is string && data.originalLang in ['pt', 'en', 'fr']
+        && isValidTranslationsMap(data.translations)
+        && data.translationStatus is string && data.translationStatus in ['translated', 'error', 'none']
+        && data.translationError is string && data.translationError.size() <= 300
+        && data.attachmentName is string && data.attachmentName.size() <= 160
+        && data.attachmentMimeType is string && data.attachmentMimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', '']
+        && data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 380000 && (data.attachmentDataUrl == '' || data.attachmentDataUrl.matches('^data:(image/(jpeg|png|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$'))
+        && (data.originalText.size() > 0 || data.attachmentDataUrl.size() > 0)
+        && data.seenByRecipient is bool
+        && data.seenAtMs is number && data.seenAtMs >= 0
+        && data.createdAtMs is number && data.createdAtMs >= 1
+        && data.createdAt is timestamp;
+    }
+
+    function isConversationParticipant(convId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/conversations/$(convId))
+        && (
+          get(/databases/$(database)/documents/conversations/$(convId)).data.touristUid == request.auth.uid ||
+          get(/databases/$(database)/documents/conversations/$(convId)).data.entityOwnerUid == request.auth.uid ||
+          isEntityStaffDoc(get(/databases/$(database)/documents/conversations/$(convId)).data.entityId) ||
+          (
+            isActiveAdmin() &&
+            get(/databases/$(database)/documents/conversations/$(convId)).data.entityOwnerUid in ['nhimy_team_support', 'unclaimed_admin_created']
+          )
+        );
+    }
+
+    // ==========================================
+    // Validation blueprints: Shared Bookings & Verified Criteria Reviews (Fase 11)
+    // ==========================================
+
+    function isValidCriteriaRatings(cr) {
+      return cr is map
+        && cr.keys().hasAll(['cleanliness', 'service', 'location', 'value'])
+        && cr.keys().hasOnly(['cleanliness', 'service', 'location', 'value'])
+        && cr.cleanliness is number && cr.cleanliness >= 1 && cr.cleanliness <= 5
+        && cr['service'] is number && cr['service'] >= 1 && cr['service'] <= 5
+        && cr.location is number && cr.location >= 1 && cr.location <= 5
+        && cr.value is number && cr.value >= 1 && cr.value <= 5;
+    }
+
+    function isValidSharedBooking(data, bookingId) {
+      return data.keys().hasAll([
+          'id', 'touristUid', 'touristName', 'touristCountry',
+          'entityId', 'entityOwnerUid', 'entityName', 'category', 'provinceName',
+          'serviceName', 'checkInDate', 'checkOutDate', 'totalAoa',
+          'selectedPaymentMethod', 'status', 'receiptReference', 'receiptUrl',
+          'usedForTrip', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'touristUid', 'touristName', 'touristCountry',
+          'entityId', 'entityOwnerUid', 'entityName', 'category', 'provinceName',
+          'serviceName', 'checkInDate', 'checkOutDate', 'totalAoa',
+          'selectedPaymentMethod', 'status', 'receiptReference', 'receiptUrl',
+          'usedForTrip', 'visitCounted', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == bookingId && isValidId(data.id)
+        && data.touristUid is string && isValidId(data.touristUid)
+        && data.touristName is string && data.touristName.size() >= 1 && data.touristName.size() <= 120
+        && data.touristCountry is string && data.touristCountry.size() >= 1 && data.touristCountry.size() <= 80
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityOwnerUid is string && isValidId(data.entityOwnerUid)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && isValidCategory(data.category)
+        && data.provinceName is string && data.provinceName.size() >= 1 && data.provinceName.size() <= 80
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 140
+        && data.checkInDate is string && data.checkInDate.size() >= 4 && data.checkInDate.size() <= 20
+        && data.checkOutDate is string && data.checkOutDate.size() >= 4 && data.checkOutDate.size() <= 20
+        && data.totalAoa is number && data.totalAoa >= 0
+        && data.selectedPaymentMethod is string && data.selectedPaymentMethod in ['multicaixa_express', 'tpa', 'visa', 'mastercard', 'transferencia', 'local']
+        && data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled']
+        && data.receiptReference is string && data.receiptReference.size() <= 120
+        && data.receiptUrl is string && data.receiptUrl.size() <= 600 && (data.receiptUrl == '' || data.receiptUrl.matches('^https?://.+'))
+        && data.usedForTrip is bool
+        && (!('visitCounted' in data) || data.visitCounted is bool)
+        && data.createdAtMs is number && data.createdAtMs >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVerifiedReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'touristUid', 'touristName',
+          'entityId', 'entityOwnerUid', 'entityName', 'serviceName', 'stayDate',
+          'criteriaRatings', 'rating', 'comment', 'replyText', 'repliedAt',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'bookingId', 'touristUid', 'touristName',
+          'entityId', 'entityOwnerUid', 'entityName', 'serviceName', 'stayDate',
+          'criteriaRatings', 'rating', 'comment', 'replyText', 'repliedAt',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == reviewId && isValidId(data.id)
+        && data.bookingId is string && isValidId(data.bookingId)
+        && data.touristUid is string && isValidId(data.touristUid)
+        && data.touristName is string && data.touristName.size() >= 1 && data.touristName.size() <= 120
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityOwnerUid is string && isValidId(data.entityOwnerUid)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 140
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 140
+        && data.stayDate is string && data.stayDate.size() >= 4 && data.stayDate.size() <= 30
+        && isValidCriteriaRatings(data.criteriaRatings)
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 800
+        && data.replyText is string && data.replyText.size() <= 600
+        && data.repliedAt is string && data.repliedAt.size() <= 40
+        && data.createdAtMs is number && data.createdAtMs >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: Multi-Group Official Partners
+    // ==========================================
+
+    function isValidPartnerGroup(data, groupId) {
+      return data.keys().hasAll([
+          'id', 'namePt', 'nameEn', 'nameFr', 'sortOrder', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'namePt', 'nameEn', 'nameFr', 'sortOrder', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == groupId && isValidId(data.id)
+        && data.namePt is string && data.namePt.size() >= 1 && data.namePt.size() <= 80
+        && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 80
+        && data.nameFr is string && data.nameFr.size() >= 1 && data.nameFr.size() <= 80
+        && data.sortOrder is number && data.sortOrder >= 0
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPartner(data, partnerId) {
+      return data.keys().hasAll([
+          'id', 'groupId', 'name', 'logoUrl',
+          'descriptionPt', 'descriptionEn', 'descriptionFr',
+          'websiteUrl', 'isActive', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'groupId', 'name', 'logoUrl',
+          'descriptionPt', 'descriptionEn', 'descriptionFr',
+          'websiteUrl', 'isActive', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == partnerId && isValidId(data.id)
+        && data.groupId is string && isValidId(data.groupId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.logoUrl is string && data.logoUrl.size() >= 5 && data.logoUrl.size() <= 150000
+        && data.logoUrl.matches('^(https?://|data:image/(png|jpeg|jpg|webp);base64,|/).+')
+        && data.descriptionPt is string && data.descriptionPt.size() >= 1 && data.descriptionPt.size() <= 200
+        && data.descriptionEn is string && data.descriptionEn.size() >= 1 && data.descriptionEn.size() <= 200
+        && data.descriptionFr is string && data.descriptionFr.size() >= 1 && data.descriptionFr.size() <= 200
+        && data.websiteUrl is string && data.websiteUrl.size() <= 400
+        && (data.websiteUrl == '' || data.websiteUrl.matches('^https?://.+'))
+        && data.isActive is bool
+        && data.sortOrder is number && data.sortOrder >= 0
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: Scheduled PDF Reports (Fase B - Item 14)
+    // ==========================================
+
+    function isValidScheduledReport(data, scheduleId) {
+      return data.keys().hasAll([
+          'id', 'name', 'frequency', 'recipientEmail', 'recipientName',
+          'scopeType', 'provinceId', 'enabled', 'dayOfWeek', 'dayOfMonth',
+          'lastDeliveryStatus', 'lastDeliveryError', 'lastSentAtMs',
+          'lastAttemptAtMs', 'lastPdfPeriodLabel', 'createdByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'frequency', 'recipientEmail', 'recipientName',
+          'scopeType', 'provinceId', 'enabled', 'dayOfWeek', 'dayOfMonth',
+          'lastDeliveryStatus', 'lastDeliveryError', 'lastSentAtMs',
+          'lastAttemptAtMs', 'lastPdfPeriodLabel', 'createdByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == scheduleId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.frequency is string && data.frequency in ['weekly', 'monthly']
+        && data.recipientEmail is string && data.recipientEmail.size() >= 3 && data.recipientEmail.size() <= 160
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120
+        && data.scopeType is string && data.scopeType in ['all', 'province']
+        && data.provinceId is string && data.provinceId.size() <= 60
+        && (data.scopeType == 'all' || data.provinceId.size() >= 2)
+        && data.enabled is bool
+        && data.dayOfWeek is number && data.dayOfWeek >= 1 && data.dayOfWeek <= 7
+        && data.dayOfMonth is number && data.dayOfMonth >= 1 && data.dayOfMonth <= 28
+        && data.lastDeliveryStatus is string && data.lastDeliveryStatus in ['never', 'pending', 'sent', 'failed']
+        && data.lastDeliveryError is string && data.lastDeliveryError.size() <= 500
+        && data.lastSentAtMs is number && data.lastSentAtMs >= 0
+        && data.lastAttemptAtMs is number && data.lastAttemptAtMs >= 0
+        && data.lastPdfPeriodLabel is string && data.lastPdfPeriodLabel.size() <= 120
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // Validation blueprints: Fase C (Entity Staff & Promotions)
+    // ==========================================
+
+    function isValidEntityStaffInvite(data, emailKey) {
+      return data.keys().hasAll([
+          'email', 'entityId', 'entityName', 'entityOwnerUid',
+          'displayName', 'roleLabel', 'status', 'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'entityId', 'entityName', 'entityOwnerUid',
+          'displayName', 'roleLabel', 'status', 'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.lower() == emailKey && data.email.size() >= 3 && data.email.size() <= 160
+        && data.entityId is string && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 120
+        && data.entityOwnerUid is string && isValidId(data.entityOwnerUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.roleLabel is string && data.roleLabel in ['gerente', 'rececao']
+        && data.status is string && data.status in ['pending', 'accepted', 'revoked']
+        && data.invitedByUid is string && isValidId(data.invitedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityStaffAuditLog(data, entityId, logId) {
+      return data.keys().hasAll([
+          'id', 'entityId', 'actorUid', 'actorEmail', 'actorRole',
+          'actionType', 'targetEmail', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'entityId', 'actorUid', 'actorEmail', 'actorRole',
+          'actionType', 'targetEmail', 'summary', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.actorRole is string && data.actorRole in ['owner', 'staff']
+        && data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 60
+        && data.targetEmail is string && data.targetEmail.size() <= 160
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEntityPromotion(data, entityId, promoId) {
+      return data.keys().hasAll([
+          'id', 'entityId', 'ownerUid', 'title', 'kind', 'startDate', 'endDate',
+          'serviceItemId', 'serviceLabel', 'priceRuleType', 'ruleValue',
+          'availabilityStatus', 'conditions', 'active', 'lastAppliedAtMs',
+          'lastAppliedDaysCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'entityId', 'ownerUid', 'title', 'kind', 'startDate', 'endDate',
+          'serviceItemId', 'serviceLabel', 'priceRuleType', 'ruleValue',
+          'availabilityStatus', 'conditions', 'active', 'lastAppliedAtMs',
+          'lastAppliedDaysCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == promoId && isValidId(data.id)
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.ownerUid is string && (data.ownerUid == request.auth.uid || matchesEntityOwnerUid(entityId, data.ownerUid)) && data.ownerUid.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.kind is string && data.kind in ['promo', 'season', 'holiday']
+        && data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 20
+        && data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 20
+        && data.serviceItemId is string && data.serviceItemId.size() >= 1 && data.serviceItemId.size() <= 128
+        && data.serviceLabel is string && data.serviceLabel.size() >= 1 && data.serviceLabel.size() <= 120
+        && data.priceRuleType is string && data.priceRuleType in ['fixed_price', 'percent_discount', 'percent_surcharge']
+        && data.ruleValue is number && data.ruleValue >= 0
+        && (
+          (data.priceRuleType == 'percent_discount' && data.ruleValue <= 95) ||
+          (data.priceRuleType == 'percent_surcharge' && data.ruleValue <= 500) ||
+          (data.priceRuleType == 'fixed_price' && data.ruleValue <= 100000000)
+        )
+        && data.availabilityStatus is string && data.availabilityStatus in ['unchanged', 'available', 'limited', 'occupied']
+        && data.conditions is string && data.conditions.size() <= 400
+        && data.active is bool
+        && data.lastAppliedAtMs is number && data.lastAppliedAtMs >= 0
+        && data.lastAppliedDaysCount is number && data.lastAppliedDaysCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==========================================
+    // NHIMY Admin Team, Invites, Audit & Moderation
+    // ==========================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdminLevel1());
+      allow list: if isAdminLevel1();
+      allow create: if isVerifiedUser()
+        && isOwner(adminId)
+        && isValidId(adminId)
+        && isValidAdminMember(incoming(), adminId)
+        && incoming().uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().isBlocked == false
+        && incoming().lastLoginAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapOwnerRaw() && incoming().level == 1) ||
+          (
+            request.auth.token.email is string
+            && exists(/databases/$(database)/documents/adminInvites/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/adminInvites/$(request.auth.token.email.lower())).data.revoked == false
+            && incoming().level == get(/databases/$(database)/documents/adminInvites/$(request.auth.token.email.lower())).data.level
+            && incoming().level in [1, 2, 3]
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(adminId)
+        && isValidAdminMember(incoming(), adminId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdminLevel1()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['level', 'isBlocked', 'displayName', 'twoFactorEnabled', 'updatedAt'])
+          ) || (
+            isOwner(adminId)
+            && isActiveAdminRaw()
+            && incoming().level == existing().level
+            && incoming().isBlocked == existing().isBlocked
+            && (!('twoFactorEnabled' in incoming()) || incoming().twoFactorEnabled == false || hasVerified2fa())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'twoFactorEnabled', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /adminTwoFactor/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId) && isAdminLevel1Or2Raw();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(adminId)
+        && isValidId(adminId)
+        && isAdminLevel1Or2Raw()
+        && isValidAdminTwoFactor(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(adminId)
+        && isValidId(adminId)
+        && isAdminLevel1Or2Raw()
+        && isValidAdminTwoFactor(incoming(), adminId)
+        && incoming().uid == existing().uid
+        && incoming().enabled == existing().enabled
+        && incoming().totpSecret == existing().totpSecret
+        && incoming().enrolledAtMs == existing().enrolledAtMs
+        && incoming().lastVerifiedStep >= existing().lastVerifiedStep
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verifiedAtMs', 'verifiedUntilMs', 'verificationProof', 'lastVerifiedStep', 'updatedAt'
+        ]);
+      allow delete: if isAdminLevel1() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    match /adminInvites/{inviteKey} {
+      allow get: if isValidEmailKey(inviteKey) && (
+        isAdminLevel1() ||
+        (isVerifiedUser() && request.auth.token.email is string && request.auth.token.email.lower() == inviteKey)
+      );
+      allow list: if isAdminLevel1();
+      allow create: if isAdminLevel1()
+        && isValidEmailKey(inviteKey)
+        && isValidAdminInvite(incoming(), inviteKey)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdminLevel1()
+        && isValidEmailKey(inviteKey)
+        && isValidAdminInvite(incoming(), inviteKey)
+        && incoming().email == existing().email
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'level', 'revoked', 'displayName',
+          'emailDeliveryStatus', 'emailDeliveryError', 'emailLastAttemptAtMs', 'emailSentAtMs', 'inviteUrl',
+          'updatedAt'
+        ]);
+      allow delete: if isAdminLevel1() && isValidEmailKey(inviteKey);
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdminLevel1();
+      allow list: if isAdminLevel1();
+      allow create: if isActiveAdminRaw()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().actorLevel == getAdminLevel()
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /moderationReports/{reportId} {
+      allow get: if isValidId(reportId) && isActiveAdmin();
+      allow list: if isActiveAdmin();
+      allow create: if isActiveAdmin()
+        && isValidId(reportId)
+        && isValidModerationReport(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isActiveAdmin()
+        && isValidId(reportId)
+        && isValidModerationReport(incoming())
+        && incoming().targetEntityId == existing().targetEntityId
+        && incoming().sourceType == existing().sourceType
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdminLevel1Or2()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'operationalNote', 'resolutionNote', 'resolvedByUid', 'updatedAt'])
+          ) || (
+            getAdminLevel() == 3
+            && incoming().status in ['open', 'under_review']
+            && incoming().resolutionNote == existing().resolutionNote
+            && incoming().resolvedByUid == existing().resolvedByUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'operationalNote', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Users collection (strict PII isolation, role immutable; entities only provisioned by Admin Level 1/2)
+    match /users/{userId} {
+      allow get: if (isOwner(userId) && isValidId(userId)) || (isValidId(userId) && isAdminLevel1Or2());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().role == 'tourist'
+          ) || (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().role == 'entity_staff'
+            && ('entityId' in incoming())
+            && isValidId(incoming().entityId)
+            && hasPendingEntityStaffInvite(request.auth.token.email.lower(), incoming().entityId)
+          ) || (
+            isAdminLevel1Or2()
+            && incoming().role == 'entity'
+            && ('entityId' in incoming())
+            && incoming().entityId.size() >= 1
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mustChangePassword', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Entities collection (ownership + NHIMY 3-level Admin governance)
+    match /entities/{entityId} {
+      allow get: if isValidId(entityId) && (
+        (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        (isVerifiedUser() && ('staffUid' in existing()) && existing().staffUid == request.auth.uid && ('staffStatus' in existing()) && existing().staffStatus == 'active') ||
+        (isVerifiedUser() && request.auth.token.email is string && ('staffEmail' in existing()) && existing().staffEmail.lower() == request.auth.token.email.lower() && ('staffStatus' in existing()) && existing().staffStatus == 'invited') ||
+        isActiveAdmin()
+      );
+      allow list: if (isSignedIn() && resource.data.ownerUid == request.auth.uid)
+        || (isVerifiedUser() && resource.data.staffUid == request.auth.uid && resource.data.staffStatus == 'active')
+        || isActiveAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidEntity(incoming(), entityId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdminLevel1Or2() ||
+          (
+            incoming().ownerUid == request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'entity'
+            && incoming().badgeStatus == 'pending'
+            && incoming().badgeActiveUntil == ''
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidEntity(incoming(), entityId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerUid == request.auth.uid
+            && isEntityPasswordResolved()
+            && incoming().category == existing().category
+            && incoming().badgeStatus == existing().badgeStatus
+            && incoming().badgeActiveUntil == existing().badgeActiveUntil
+            && (!('isActive' in existing()) || incoming().isActive == existing().isActive)
+            && (
+              !('gpsConfirmedByAdmin' in incoming()) ||
+              incoming().gpsConfirmedByAdmin == false ||
+              (
+                ('gpsConfirmedByAdmin' in existing()) &&
+                incoming().gpsConfirmedByAdmin == existing().gpsConfirmedByAdmin &&
+                incoming().latitude == existing().latitude &&
+                incoming().longitude == existing().longitude
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
+              'descriptionPt', 'descriptionEn', 'descriptionFr',
+              'latitude', 'longitude', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin',
+              'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
+              'paymentMethods', 'paymentInstructions',
+              'basePriceAoa', 'contactPhone', 'openingHours', 'dailyDishName', 'dailyDishPhotoUrl',
+              'dailyDishPriceAoa', 'dailyDishAvailableUntil', 'dailyDishPublishedDate', 'weeklyMenu',
+              'houseFullOrRoomsMode', 'houseVideoUrl', 'houseAmenities', 'houseCheckIn',
+              'houseCheckOut', 'houseSmokingAllowed', 'housePetsAllowed', 'guideAge',
+              'guidePhotoUrl', 'guideLanguages', 'guideZones', 'hotelExtraServices',
+              'transportServiceType', 'fuelTypesAvailable', 'fuelOpen24h',
+              'healthSubcategory', 'healthSpecialties', 'healthEmergency24h', 'healthNightDuty24h',
+              'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
+              'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
+              'mustChangePassword',
+              'staffUid', 'staffEmail', 'staffDisplayName', 'staffStatus', 'staffRoleLabel',
+              'responseCount', 'totalResponseMs', 'avgResponseMinutes', 'updatedAt'
+            ])
+          ) || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && ('staffEmail' in existing())
+            && existing().staffEmail.lower() == request.auth.token.email.lower()
+            && ('staffStatus' in existing())
+            && existing().staffStatus == 'invited'
+            && (!('staffUid' in existing()) || existing().staffUid == '')
+            && hasPendingEntityStaffInvite(request.auth.token.email.lower(), entityId)
+            && incoming().staffUid == request.auth.uid
+            && incoming().staffStatus == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['staffUid', 'staffDisplayName', 'staffStatus', 'updatedAt'])
+          ) || (
+            isAdminLevel1Or2()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'transportServiceType', 'healthSubcategory', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
+              'descriptionPt', 'descriptionEn', 'descriptionFr', 'openingHours',
+              'latitude', 'longitude', 'entrancePhotoUrl', 'basePriceAoa', 'contactPhone',
+              'badgeStatus', 'badgeActiveUntil', 'isActive', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin',
+              'verificationStage', 'verificationNote', 'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
+              'updatedAt'
+            ])
+          ) || (
+            hasActiveAdminDoc() && getAdminLevel() == 3
+            && incoming().badgeStatus == existing().badgeStatus
+            && incoming().badgeActiveUntil == existing().badgeActiveUntil
+            && (!('isActive' in existing()) ? !('isActive' in incoming()) : incoming().isActive == existing().isActive)
+            && (!('badgeProposedByUid' in incoming()) || incoming().badgeProposedByUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'verificationStage', 'verificationNote', 'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdminLevel1Or2() && isValidId(entityId);
+
+      // Subcollection: Catalog Items (Public readable for active publicEntities so Tela 3 shows live entity data)
+      match /catalogItems/{itemId} {
+        allow get: if isValidId(entityId) && isValidId(itemId) && (
+          (isSignedIn() && isEntityOperatorDoc(entityId)) ||
+          isActiveAdmin() ||
+          exists(/databases/$(database)/documents/publicEntities/$(entityId))
+        );
+        allow list: if isValidId(entityId) && (
+          (isSignedIn() && (resource.data.ownerUid == request.auth.uid || isEntityStaffDoc(entityId))) ||
+          isActiveAdmin() ||
+          exists(/databases/$(database)/documents/publicEntities/$(entityId))
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(itemId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidCatalogItem(incoming(), entityId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(itemId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidCatalogItem(incoming(), entityId)
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().itemType == existing().itemType
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'photoUrl', 'videoUrl', 'priceAoa', 'capacity',
+            'isAvailable', 'duration', 'driverName', 'vehicleInfo',
+            'gpsStartLat', 'gpsStartLng', 'gpsStartLabel', 'gpsEndLat', 'gpsEndLng',
+            'gpsEndLabel', 'healthSubcategory', 'healthEquipment', 'healthCoverageArea',
+            'healthEmergency24h', 'healthDeliveryAvailable', 'healthPricePerKmAoa', 'updatedAt'
+          ]);
+        allow delete: if (isVerifiedUser() && isValidId(entityId) && isValidId(itemId) && isEntityOperatorDoc(entityId) && isEntityPasswordResolved())
+          || (isAdminLevel1Or2() && isValidId(entityId) && isValidId(itemId));
+      }
+
+      // Subcollection: Bookings
+      match /bookings/{bookingId} {
+        allow get: if isSignedIn() && isValidId(entityId) && isValidId(bookingId) && isEntityOperatorDoc(entityId);
+        allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isEntityStaffDoc(entityId));
+        allow create: if false;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(bookingId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidBooking(incoming(), entityId)
+          && (
+            (existing().status == 'pending' && incoming().status in ['confirmed', 'cancelled']) ||
+            (existing().status == 'confirmed' && incoming().status in ['completed', 'cancelled'])
+          )
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isAdminLevel1Or2() && isValidId(entityId) && isValidId(bookingId);
+      }
+
+      // Subcollection: Conversations
+      match /conversations/{conversationId} {
+        allow get: if isSignedIn() && isValidId(entityId) && isValidId(conversationId) && isEntityOperatorDoc(entityId);
+        allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isEntityStaffDoc(entityId));
+        allow create: if false;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(conversationId)
+          && isEntityOperatorDoc(entityId)
+          && isValidConversation(incoming(), entityId)
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['unreadCount', 'updatedAt']);
+        allow delete: if isAdminLevel1Or2() && isValidId(entityId) && isValidId(conversationId);
+      }
+
+      // Subcollection: Calendar Slots (Public readable for active publicEntities so Tela 3 shows live calendar)
+      match /calendar/{slotId} {
+        allow get: if isValidId(entityId) && isValidId(slotId) && (
+          (isSignedIn() && isEntityOperatorDoc(entityId)) ||
+          isActiveAdmin() ||
+          exists(/databases/$(database)/documents/publicEntities/$(entityId))
+        );
+        allow list: if isValidId(entityId) && (
+          (isSignedIn() && (resource.data.ownerUid == request.auth.uid || isEntityStaffDoc(entityId))) ||
+          isActiveAdmin() ||
+          exists(/databases/$(database)/documents/publicEntities/$(entityId))
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(slotId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidCalendarSlot(incoming(), entityId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(slotId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidCalendarSlot(incoming(), entityId)
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priceAoa', 'serviceLabel', 'note', 'updatedAt']);
+        allow delete: if (isVerifiedUser() && isValidId(entityId) && isValidId(slotId) && isEntityOperatorDoc(entityId) && isEntityPasswordResolved())
+          || (isAdminLevel1Or2() && isValidId(entityId) && isValidId(slotId));
+      }
+
+      // Subcollection: Reviews (Entity owner replies; Staff read-only; Admin Level 1/2 may moderate/delete)
+      match /reviews/{reviewId} {
+        allow get: if isValidId(entityId) && isValidId(reviewId) && ((isSignedIn() && isEntityOperatorDoc(entityId)) || isActiveAdmin());
+        allow list: if (isSignedIn() && (resource.data.ownerUid == request.auth.uid || isEntityStaffDoc(entityId))) || isActiveAdmin();
+        allow create: if false;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(reviewId)
+          && isEntityOwnerDoc(entityId)
+          && isValidReview(incoming(), entityId)
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().touristName == existing().touristName
+          && incoming().rating == existing().rating
+          && incoming().comment == existing().comment
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['replyText', 'repliedAt', 'updatedAt']);
+        allow delete: if isAdminLevel1Or2() && isValidId(entityId) && isValidId(reviewId);
+      }
+
+      // Subcollection: Staff Audit Logs (Append-only; owner and admins can read)
+      match /staffAuditLogs/{logId} {
+        allow get: if isValidId(entityId) && isValidId(logId) && (isEntityOwnerDoc(entityId) || isActiveAdmin());
+        allow list: if isValidId(entityId) && (isEntityOwnerDoc(entityId) || isActiveAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(logId)
+          && isValidEntityStaffAuditLog(incoming(), entityId, logId)
+          && incoming().createdAt == request.time
+          && (
+            (isEntityOwnerDoc(entityId) && incoming().actorRole == 'owner') ||
+            (isEntityStaffDoc(entityId) && incoming().actorRole == 'staff') ||
+            (
+              incoming().actorRole == 'staff'
+              && request.auth.token.email is string
+              && incoming().targetEmail.lower() == request.auth.token.email.lower()
+              && hasPendingEntityStaffInvite(request.auth.token.email.lower(), entityId)
+            )
+          );
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Subcollection: Promotions & Seasonality (Owner and active staff manage; linked to calendar)
+      match /promotions/{promoId} {
+        allow get: if isValidId(entityId) && isValidId(promoId) && (isEntityOperatorDoc(entityId) || isActiveAdmin());
+        allow list: if isValidId(entityId) && (isEntityOperatorDoc(entityId) || isActiveAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(promoId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidEntityPromotion(incoming(), entityId, promoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(promoId)
+          && isEntityOperatorDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidEntityPromotion(incoming(), entityId, promoId)
+          && incoming().id == existing().id
+          && incoming().entityId == existing().entityId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'kind', 'startDate', 'endDate', 'serviceItemId', 'serviceLabel',
+            'priceRuleType', 'ruleValue', 'availabilityStatus', 'conditions', 'active',
+            'lastAppliedAtMs', 'lastAppliedDaysCount', 'updatedAt'
+          ]);
+        allow delete: if (isVerifiedUser() && isValidId(entityId) && isValidId(promoId) && isEntityOperatorDoc(entityId) && isEntityPasswordResolved())
+          || (isAdminLevel1Or2() && isValidId(entityId) && isValidId(promoId));
+      }
+
+      // Subcollection: Per-user notification read states (strictly isolated to owner/active staff own UID)
+      match /notificationReads/{readerUid} {
+        allow get: if isValidId(entityId) && isValidId(readerUid) && isOwner(readerUid) && isEntityOperatorDoc(entityId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(readerUid)
+          && isOwner(readerUid)
+          && isEntityOperatorDoc(entityId)
+          && isValidEntityNotificationReads(incoming(), entityId, readerUid)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(entityId) && isValidId(readerUid)
+          && isOwner(readerUid)
+          && isEntityOperatorDoc(entityId)
+          && isValidEntityNotificationReads(incoming(), entityId, readerUid)
+          && incoming().entityId == existing().entityId
+          && incoming().readerUid == existing().readerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readIds', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // ==========================================
+    // Tourists collection (strict privacy & admin aggregate count support)
+    // ==========================================
+    match /tourists/{touristId} {
+      allow get: if (isOwner(touristId) || isActiveAdmin()) && isValidId(touristId);
+      allow list: if isActiveAdmin();
+      allow create: if isVerifiedUser()
+        && isOwner(touristId)
+        && isValidId(touristId)
+        && isValidTouristProfile(incoming(), touristId)
+        && incoming().uid == request.auth.uid
+        && incoming().visitsCount == 0
+        && !('lastVisitBookingId' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(touristId)
+        && isValidTouristProfile(incoming(), touristId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(touristId)
+            && incoming().visitsCount == existing().visitsCount
+            && (!('lastVisitBookingId' in existing()) ? !('lastVisitBookingId' in incoming()) : incoming().lastVisitBookingId == existing().lastVisitBookingId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'updatedAt'
+            ])
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['visitsCount', 'lastVisitBookingId', 'updatedAt'])
+            && incoming().visitsCount == existing().visitsCount + 1
+            && 'lastVisitBookingId' in incoming()
+            && incoming().lastVisitBookingId is string
+            && isValidId(incoming().lastVisitBookingId)
+            && (!('lastVisitBookingId' in existing()) || incoming().lastVisitBookingId != existing().lastVisitBookingId)
+            && exists(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId))
+            && get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.touristUid == touristId
+            && get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.status != 'completed'
+            && (!('visitCounted' in get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data) || get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.visitCounted == false)
+            && (
+              get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.entityOwnerUid == request.auth.uid ||
+              isEntityOperatorDoc(get(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.entityId) ||
+              isAdminLevel1Or2()
+            )
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.status == 'completed'
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.usedForTrip == true
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().lastVisitBookingId)).data.visitCounted == true
+          )
+        );
+      allow delete: if false;
+
+      match /bookings/{bookingId} {
+        allow get: if isOwner(touristId) && isValidId(touristId) && isValidId(bookingId) && isTouristOwnerDoc(touristId);
+        allow list: if isSignedIn() && resource.data.touristUid == request.auth.uid;
+        allow create: if false;
+        allow update: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(bookingId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristBooking(incoming(), touristId)
+          && incoming().touristUid == existing().touristUid
+          && incoming().entityId == existing().entityId
+          && incoming().status == existing().status
+          && incoming().usedForTrip == existing().usedForTrip
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['receiptReference', 'receiptUrl', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /conversations/{conversationId} {
+        allow get: if isOwner(touristId) && isValidId(touristId) && isValidId(conversationId) && isTouristOwnerDoc(touristId);
+        allow list: if isSignedIn() && resource.data.touristUid == request.auth.uid;
+        allow create: if false;
+        allow update: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(conversationId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristConversation(incoming(), touristId)
+          && incoming().touristUid == existing().touristUid
+          && incoming().entityId == existing().entityId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['unreadCount', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /favorites/{favoriteId} {
+        allow get: if isOwner(touristId) && isValidId(touristId) && isValidId(favoriteId) && isTouristOwnerDoc(touristId);
+        allow list: if isSignedIn() && resource.data.touristUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(favoriteId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristFavorite(incoming(), touristId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(favoriteId)
+          && isTouristOwnerDoc(touristId);
+      }
+
+      match /reviews/{reviewId} {
+        allow get: if isOwner(touristId) && isValidId(touristId) && isValidId(reviewId) && isTouristOwnerDoc(touristId);
+        allow list: if isSignedIn() && resource.data.touristUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(reviewId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristReview(incoming(), touristId)
+          && hasCompletedTouristBooking(touristId, incoming().bookingId, incoming().entityId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /journeys/{journeyId} {
+        allow get: if isOwner(touristId) && isValidId(touristId) && isValidId(journeyId) && isTouristOwnerDoc(touristId);
+        allow list: if isSignedIn() && resource.data.touristUid == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(journeyId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristJourneyPlan(incoming(), touristId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(touristId) && isValidId(journeyId)
+          && isTouristOwnerDoc(touristId)
+          && isValidTouristJourneyPlan(incoming(), touristId)
+          && incoming().touristUid == existing().touristUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'arrivalDate', 'airport', 'arrivalTime', 'destinationProvinceId',
+            'selectedTransportId', 'selectedTransportName', 'checkInDate', 'checkOutDate',
+            'selectedStayId', 'selectedStayName', 'interests', 'suggestedItineraryAccepted',
+            'customActivities', 'returnDate', 'selectedReturnTransportId', 'selectedReturnTransportName',
+            'wantsAirportGuide', 'selectedAirportGuideId', 'selectedAirportGuideName', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isOwner(touristId)
+          && isValidId(journeyId)
+          && isTouristOwnerDoc(touristId);
+      }
+    }
+
+    // ==========================================
+    // Public Entities Map Projection (Zero PII, requires valid GPS)
+    // ==========================================
+    match /publicEntities/{entityId} {
+      allow get: if isValidId(entityId);
+      allow list: if true;
+      allow create: if isValidId(entityId)
+        && isValidPublicEntity(incoming(), entityId)
+        && incoming().updatedAt == request.time
+        && (
+          isAdminLevel1Or2() ||
+          (
+            isVerifiedUser()
+            && isEntityOwnerDoc(entityId)
+            && isEntityPasswordResolved()
+            && incoming().badgeStatus == get(/databases/$(database)/documents/entities/$(entityId)).data.badgeStatus
+            && (!('badgeActiveUntil' in incoming()) || incoming().badgeActiveUntil == get(/databases/$(database)/documents/entities/$(entityId)).data.badgeActiveUntil)
+            && incoming().isActive == get(/databases/$(database)/documents/entities/$(entityId)).data.isActive
+            && incoming().gpsConfirmedByAdmin == false
+          )
+        );
+      allow update: if isValidId(entityId)
+        && isValidPublicEntity(incoming(), entityId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          isAdminLevel1Or2() ||
+          (
+            isVerifiedUser()
+            && isEntityOwnerDoc(entityId)
+            && isEntityPasswordResolved()
+            && incoming().category == existing().category
+            && incoming().badgeStatus == existing().badgeStatus
+            && (!('badgeActiveUntil' in existing()) ? !('badgeActiveUntil' in incoming()) : incoming().badgeActiveUntil == existing().badgeActiveUntil)
+            && incoming().isActive == existing().isActive
+            && (
+              incoming().gpsConfirmedByAdmin == false ||
+              (
+                incoming().gpsConfirmedByAdmin == existing().gpsConfirmedByAdmin &&
+                incoming().latitude == existing().latitude &&
+                incoming().longitude == existing().longitude
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
+              'descriptionPt', 'descriptionEn', 'descriptionFr',
+              'latitude', 'longitude', 'hasValidGps', 'gpsConfirmedByAdmin', 'gpsMethod',
+              'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
+              'paymentMethods', 'paymentInstructions', 'basePriceAoa', 'contactPhone',
+              'openingHours', 'dailyDishName', 'dailyDishPhotoUrl', 'dailyDishPriceAoa',
+              'dailyDishAvailableUntil', 'dailyDishPublishedDate', 'weeklyMenu',
+              'houseFullOrRoomsMode', 'houseVideoUrl', 'houseAmenities', 'houseCheckIn',
+              'houseCheckOut', 'houseSmokingAllowed', 'housePetsAllowed',
+              'guideAge', 'guideLanguages', 'guideZones', 'hotelExtraServices',
+              'transportServiceType', 'fuelTypesAvailable', 'fuelOpen24h',
+              'healthSubcategory', 'healthSpecialties', 'healthEmergency24h', 'healthNightDuty24h',
+              'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
+              'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
+              'responseCount', 'totalResponseMs', 'avgResponseMinutes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdminLevel1Or2() && isValidId(entityId);
+    }
+
+    // ==========================================
+    // Direct Bidirectional Chat & Translated Messages (Fase 9)
+    // ==========================================
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (
+        existing().touristUid == request.auth.uid ||
+        existing().entityOwnerUid == request.auth.uid ||
+        isEntityStaffDoc(existing().entityId) ||
+        (isActiveAdmin() && existing().entityOwnerUid in ['nhimy_team_support', 'unclaimed_admin_created'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.touristUid == request.auth.uid ||
+        resource.data.entityOwnerUid == request.auth.uid ||
+        isEntityStaffDoc(resource.data.entityId) ||
+        (isActiveAdmin() && resource.data.entityOwnerUid in ['nhimy_team_support', 'unclaimed_admin_created'])
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidDirectConversation(incoming(), conversationId)
+        && incoming().touristUid == request.auth.uid
+        && isTouristProfileComplete(request.auth.uid)
+        && incoming().touristVisitsCount == get(/databases/$(database)/documents/tourists/$(request.auth.uid)).data.visitsCount
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(conversationId)
+        && isValidDirectConversation(incoming(), conversationId)
+        && incoming().id == existing().id
+        && incoming().touristUid == existing().touristUid
+        && incoming().entityId == existing().entityId
+        && incoming().entityOwnerUid == existing().entityOwnerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().touristUid == request.auth.uid &&
+            isTouristProfileComplete(request.auth.uid) &&
+            incoming().touristVisitsCount == get(/databases/$(database)/documents/tourists/$(request.auth.uid)).data.visitsCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'touristName', 'touristPhotoUrl', 'touristCountry', 'touristLanguage', 'touristVisitsCount',
+              'lastMessagePreview', 'lastMessageSenderRole', 'lastMessageAtMs',
+              'unreadForTourist', 'unreadForEntity', 'awaitingEntityReplySinceMs', 'updatedAt'
+            ])
+          ) || (
+            (
+              existing().entityOwnerUid == request.auth.uid ||
+              isEntityStaffDoc(existing().entityId) ||
+              (isActiveAdmin() && existing().entityOwnerUid in ['nhimy_team_support', 'unclaimed_admin_created'])
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessagePreview', 'lastMessageSenderRole', 'lastMessageAtMs',
+              'unreadForTourist', 'unreadForEntity', 'awaitingEntityReplySinceMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isConversationParticipant(conversationId);
+        allow list: if isValidId(conversationId) && isConversationParticipant(conversationId);
+        allow create: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && isValidDirectMessage(incoming(), conversationId, messageId)
+          && incoming().createdAt == request.time
+          && incoming().seenByRecipient == false
+          && incoming().seenAtMs == 0
+          && (
+            (
+              incoming().senderRole == 'tourist'
+              && get(/databases/$(database)/documents/conversations/$(conversationId)).data.touristUid == request.auth.uid
+              && isTouristProfileComplete(request.auth.uid)
+            ) || (
+              incoming().senderRole == 'entity'
+              && (
+                get(/databases/$(database)/documents/conversations/$(conversationId)).data.entityOwnerUid == request.auth.uid ||
+                isEntityStaffDoc(get(/databases/$(database)/documents/conversations/$(conversationId)).data.entityId) ||
+                (isActiveAdmin() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.entityOwnerUid in ['nhimy_team_support', 'unclaimed_admin_created'])
+              )
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && incoming().id == existing().id
+          && incoming().conversationId == existing().conversationId
+          && incoming().senderRole == existing().senderRole
+          && incoming().senderUid == existing().senderUid
+          && incoming().originalText == existing().originalText
+          && incoming().originalLang == existing().originalLang
+          && incoming().attachmentName == existing().attachmentName
+          && incoming().attachmentMimeType == existing().attachmentMimeType
+          && incoming().attachmentDataUrl == existing().attachmentDataUrl
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().createdAt == existing().createdAt
+          && isValidTranslationsMap(incoming().translations)
+          && incoming().translationStatus in ['translated', 'error', 'none']
+          && incoming().translationError is string && incoming().translationError.size() <= 300
+          && incoming().seenByRecipient is bool
+          && incoming().seenAtMs is number && incoming().seenAtMs >= 0
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'seenByRecipient', 'seenAtMs', 'translations', 'translationStatus', 'translationError'
+          ]);
+        allow delete: if false;
+      }
+    }
+
+    // ==========================================
+    // SOS Safety Alerts (Dispatched to Guide/Entity + NHIMY Admin Team)
+    // ==========================================
+    match /sosAlerts/{alertId} {
+      allow get: if isValidId(alertId) && (
+        isActiveAdmin() ||
+        (isSignedIn() && existing().targetEntityOwnerUid == request.auth.uid) ||
+        (isSignedIn() && existing().senderUid == request.auth.uid)
+      );
+      allow list: if isActiveAdmin() ||
+        (isSignedIn() && resource.data.targetEntityOwnerUid == request.auth.uid) ||
+        (isSignedIn() && resource.data.senderUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidSosAlert(incoming(), alertId)
+        && incoming().senderUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().responderNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidSosAlert(incoming(), alertId)
+        && incoming().id == existing().id
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isActiveAdmin() ||
+          (
+            existing().targetEntityOwnerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responderNote', 'updatedAt'])
+          )
+        );
+        allow delete: if false;
+    }
+
+    // ==========================================
+    // Shared Direct Bookings (Fase 11: Configured Payment Choice Only)
+    // ==========================================
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (
+        existing().touristUid == request.auth.uid ||
+        existing().entityOwnerUid == request.auth.uid ||
+        isEntityOperatorDoc(existing().entityId) ||
+        isActiveAdmin()
+      );
+      allow list: if isActiveAdmin() || (
+        isSignedIn() && (
+          resource.data.touristUid == request.auth.uid ||
+          resource.data.entityOwnerUid == request.auth.uid ||
+          isEntityStaffDoc(resource.data.entityId)
+        )
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(bookingId)
+        && isValidSharedBooking(incoming(), bookingId)
+        && incoming().touristUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().usedForTrip == false
+        && (!('visitCounted' in incoming()) || incoming().visitCounted == false)
+        && incoming().receiptReference == ''
+        && incoming().receiptUrl == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId))
+        && incoming().entityOwnerUid == get(/databases/$(database)/documents/entities/$(incoming().entityId)).data.ownerUid
+        && ('paymentMethods' in get(/databases/$(database)/documents/entities/$(incoming().entityId)).data)
+        && (incoming().selectedPaymentMethod in get(/databases/$(database)/documents/entities/$(incoming().entityId)).data.paymentMethods);
+      allow update: if isVerifiedUser()
+        && isValidId(bookingId)
+        && isValidSharedBooking(incoming(), bookingId)
+        && incoming().id == existing().id
+        && incoming().touristUid == existing().touristUid
+        && incoming().touristName == existing().touristName
+        && incoming().touristCountry == existing().touristCountry
+        && incoming().entityId == existing().entityId
+        && incoming().entityOwnerUid == existing().entityOwnerUid
+        && incoming().entityName == existing().entityName
+        && incoming().category == existing().category
+        && incoming().provinceName == existing().provinceName
+        && incoming().serviceName == existing().serviceName
+        && incoming().checkInDate == existing().checkInDate
+        && incoming().checkOutDate == existing().checkOutDate
+        && incoming().totalAoa == existing().totalAoa
+        && incoming().selectedPaymentMethod == existing().selectedPaymentMethod
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().touristUid == request.auth.uid
+            && (
+              (
+                incoming().status == existing().status
+                && incoming().usedForTrip == existing().usedForTrip
+                && incoming().diff(existing()).affectedKeys().hasOnly(['receiptReference', 'receiptUrl', 'updatedAt'])
+              ) || (
+                existing().status == 'pending'
+                && incoming().status == 'cancelled'
+                && incoming().usedForTrip == false
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            )
+          ) || (
+            (existing().entityOwnerUid == request.auth.uid || isEntityOperatorDoc(existing().entityId))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedForTrip', 'visitCounted', 'updatedAt'])
+            && (
+              (existing().status == 'pending' && incoming().status in ['confirmed', 'cancelled'] && incoming().usedForTrip == false && (!('visitCounted' in incoming()) || incoming().visitCounted == false)) ||
+              (existing().status == 'confirmed' && incoming().status in ['completed', 'cancelled'] && incoming().usedForTrip == (incoming().status == 'completed') && (!('visitCounted' in incoming()) || incoming().visitCounted is bool))
+            )
+          ) || (
+            isAdminLevel1Or2()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedForTrip', 'visitCounted', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ==========================================
+    // Public Verified Criteria Reviews (Fase 11: Completed Booking Gate)
+    // ==========================================
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidVerifiedReview(incoming(), reviewId)
+        && reviewId == 'rev_' + incoming().bookingId
+        && incoming().touristUid == request.auth.uid
+        && incoming().replyText == ''
+        && incoming().repliedAt == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+        && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.touristUid == request.auth.uid
+        && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.entityId == incoming().entityId
+        && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.usedForTrip == true
+        && (incoming().rating * 4) >= (incoming().criteriaRatings.cleanliness + incoming().criteriaRatings['service'] + incoming().criteriaRatings.location + incoming().criteriaRatings.value - 0.5)
+        && (incoming().rating * 4) <= (incoming().criteriaRatings.cleanliness + incoming().criteriaRatings['service'] + incoming().criteriaRatings.location + incoming().criteriaRatings.value + 0.5);
+      allow update: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidVerifiedReview(incoming(), reviewId)
+        && (existing().entityOwnerUid == request.auth.uid || isEntityOwnerDoc(existing().entityId))
+        && incoming().id == existing().id
+        && incoming().bookingId == existing().bookingId
+        && incoming().touristUid == existing().touristUid
+        && incoming().touristName == existing().touristName
+        && incoming().entityId == existing().entityId
+        && incoming().entityOwnerUid == existing().entityOwnerUid
+        && incoming().entityName == existing().entityName
+        && incoming().serviceName == existing().serviceName
+        && incoming().stayDate == existing().stayDate
+        && incoming().criteriaRatings == existing().criteriaRatings
+        && incoming().rating == existing().rating
+        && incoming().comment == existing().comment
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['replyText', 'repliedAt', 'updatedAt']);
+      allow delete: if isAdminLevel1Or2() && isValidId(reviewId);
+    }
+
+    // ==========================================
+    // Multi-Group Official Partners (NHIMY Team Managed Only)
+    // ==========================================
+    match /partnerGroups/{groupId} {
+      allow get: if isValidId(groupId);
+      allow list: if true;
+      allow create: if isActiveAdmin()
+        && isValidId(groupId)
+        && isValidPartnerGroup(incoming(), groupId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isActiveAdmin()
+        && isValidId(groupId)
+        && isValidPartnerGroup(incoming(), groupId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isActiveAdmin() && isValidId(groupId);
+    }
+
+    match /partners/{partnerId} {
+      allow get: if isValidId(partnerId) && (
+        (existing().isActive == true && existing().logoUrl is string && existing().logoUrl.size() >= 5) ||
+        isActiveAdmin()
+      );
+      allow list: if resource.data.isActive == true || isActiveAdmin();
+      allow create: if isActiveAdmin()
+        && isValidId(partnerId)
+        && isValidPartner(incoming(), partnerId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/partnerGroups/$(incoming().groupId));
+      allow update: if isActiveAdmin()
+        && isValidId(partnerId)
+        && isValidPartner(incoming(), partnerId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/partnerGroups/$(incoming().groupId));
+      allow delete: if isActiveAdmin() && isValidId(partnerId);
+    }
+
+    // ==========================================
+    // Scheduled PDF Email Reports (Admin Level 1 & Level 2 Provincial Managers with 2FA)
+    // ==========================================
+    match /scheduledReports/{scheduleId} {
+      allow get: if isValidId(scheduleId) && isAdminLevel1Or2();
+      allow list: if isAdminLevel1Or2();
+      allow create: if isAdminLevel1Or2()
+        && isValidId(scheduleId)
+        && isValidScheduledReport(incoming(), scheduleId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdminLevel1Or2()
+        && isValidId(scheduleId)
+        && isValidScheduledReport(incoming(), scheduleId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'frequency', 'recipientEmail', 'recipientName',
+          'scopeType', 'provinceId', 'enabled', 'dayOfWeek', 'dayOfMonth',
+          'lastDeliveryStatus', 'lastDeliveryError', 'lastSentAtMs',
+          'lastAttemptAtMs', 'lastPdfPeriodLabel', 'updatedAt'
+        ]);
+      allow delete: if isAdminLevel1Or2() && isValidId(scheduleId);
+    }
+
+    // ==========================================
+    // Entity Staff Invitations (Fase C - Item 16: max 1 manager/reception per entity)
+    // ==========================================
+    match /entityStaffInvites/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && isVerifiedUser() && (
+        (request.auth.token.email is string && request.auth.token.email.lower() == emailKey) ||
+        isEntityOwnerDoc(resource.data.entityId) ||
+        isActiveAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        isEntityOwnerDoc(resource.data.entityId) ||
+        isActiveAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidEmailKey(emailKey)
+        && isValidEntityStaffInvite(incoming(), emailKey)
+        && isEntityOwnerDoc(incoming().entityId)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().entityOwnerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidEmailKey(emailKey)
+        && isValidEntityStaffInvite(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().entityId == existing().entityId
+        && incoming().entityOwnerUid == existing().entityOwnerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isEntityOwnerDoc(existing().entityId)
+            && incoming().invitedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'roleLabel', 'status', 'invitedByUid', 'updatedAt'])
+          ) || (
+            request.auth.token.email is string
+            && request.auth.token.email.lower() == emailKey
+            && existing().status == 'pending'
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidEmailKey(emailKey) && isVerifiedUser() && (
+        isEntityOwnerDoc(resource.data.entityId) || isAdminLevel1Or2()
+      );
+    }
+  }
+}

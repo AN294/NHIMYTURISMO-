@@ -197,6 +197,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onBackToHome }) 
   // Gate 4: Single Unified Entry Point
   return (
     <UnifiedLoginView
+      adminMode
       onBackToHome={onBackToHome}
       onAuthenticatedRole={() => {}}
     />

@@ -32,12 +32,14 @@ interface UnifiedLoginViewProps {
   onBackToHome: () => void;
   onAuthenticatedRole: (role: ResolvedPortalRole) => void;
   embedded?: boolean;
+  adminMode?: boolean;
 }
 
 export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   onBackToHome,
   onAuthenticatedRole,
   embedded = false,
+  adminMode = false,
 }) => {
   const { t, language } = useTranslation();
   const translateError = useTranslateError();
@@ -81,6 +83,11 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [envAdminSession, setEnvAdminSession] = useState<{
+    token: string;
+    email: string;
+    firebaseReason: string;
+  } | null>(null);
 
   const activeAuthUser = adminAuthUser || entityAuthUser || touristAuthUser;
   const contextsSettled =
@@ -110,16 +117,76 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    setEnvAdminSession(null);
     setSubmitting(true);
+
+    const normalizedEmail = email.trim();
 
     try {
       if (mode === 'login') {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        try {
+          await signInWithEmailAndPassword(auth, normalizedEmail, password);
+          return;
+        } catch (firebaseErr) {
+          const fbCode =
+            typeof firebaseErr === 'object' && firebaseErr !== null && 'code' in firebaseErr
+              ? String((firebaseErr as { code?: unknown }).code || '')
+              : '';
+          const fbReadable = translateError(firebaseErr);
+
+          // Automatic fallback to /api/auth/login (SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD on server env)
+          try {
+            const resp = await fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: normalizedEmail, password }),
+            });
+            const data = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              token?: string;
+              email?: string;
+              code?: string;
+              error?: string;
+            };
+
+            if (resp.ok && data.ok && data.token && data.email) {
+              setEnvAdminSession({
+                token: data.token,
+                email: data.email,
+                firebaseReason: fbCode ? `${fbCode} — ${fbReadable}` : fbReadable,
+              });
+              return;
+            }
+
+            if (data.code === 'WRONG_PASSWORD') {
+              setErrorMsg(data.error || translateError(data.code));
+              return;
+            }
+
+            if (
+              adminMode &&
+              (data.code === 'NOT_ADMIN_EMAIL' || data.code === 'MISSING_ADMIN_ENV')
+            ) {
+              setErrorMsg(data.error || translateError(data.code));
+              return;
+            }
+
+            if (adminMode && data.error) {
+              setErrorMsg(data.error);
+              return;
+            }
+          } catch {
+            // If fallback endpoint itself is unreachable, show real Firebase error below
+          }
+
+          setErrorMsg(fbReadable);
+          return;
+        }
       } else if (mode === 'forgot') {
-        await sendPasswordResetEmail(auth, email.trim());
+        await sendPasswordResetEmail(auth, normalizedEmail);
         setInfoMsg(t.unifiedLogin.resetSentMsg);
       } else {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
         if (fullName.trim()) {
           await updateProfile(cred.user, { displayName: fullName.trim() });
         }
@@ -285,6 +352,74 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
         <div className="max-w-sm mx-auto bg-white rounded-3xl p-8 border border-slate-200 shadow-sm text-center space-y-3">
           <RefreshCw className="w-8 h-8 text-[#EA580C] animate-spin mx-auto" />
           <p className="text-sm font-bold text-[#0B2545]">{t.unifiedLogin.detectingRoleMsg}</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Verified via server env (/api/auth/login) while Firebase Auth session is still pending
+  if (envAdminSession && !activeAuthUser) {
+    return (
+      <div className={wrapClass}>
+        <div className="max-w-md mx-auto bg-white rounded-3xl p-8 border border-amber-200 shadow-lg text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-extrabold text-[#0B2545]">
+              {language === 'en'
+                ? 'Owner Credentials Verified'
+                : language === 'fr'
+                  ? 'Identifiants Propriétaire Vérifiés'
+                  : 'Credenciais de Dono Verificadas'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              {language === 'en'
+                ? `Signed in via server environment variables (${envAdminSession.email}). To load and edit live Firestore data, Firebase Auth must also authenticate on this domain.`
+                : language === 'fr'
+                  ? `Authentifié via les variables serveur (${envAdminSession.email}). Pour charger et modifier les données Firestore, Firebase Auth doit aussi s'authentifier sur ce domaine.`
+                  : `Autenticado pelas variáveis do servidor (${envAdminSession.email}). Para carregar e gerir os dados reais no Firestore, é também necessário concluir o login no Firebase Auth neste domínio.`}
+            </p>
+          </div>
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-left text-xs text-amber-900 space-y-1">
+            <p className="font-bold">
+              {language === 'en'
+                ? 'Why Firebase Auth did not complete:'
+                : language === 'fr'
+                  ? 'Motif Firebase Auth :'
+                  : 'Motivo no Firebase Auth:'}
+            </p>
+            <p className="break-words">{envAdminSession.firebaseReason}</p>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleGoogleLogin}
+              className="w-full py-3 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <span>{t.unifiedLogin.googleBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnvAdminSession(null);
+                setErrorMsg(null);
+              }}
+              className="w-full py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+            >
+              {t.entityPanel.logoutBtn}
+            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onBackToHome}
+                className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                {t.nav.backToHome}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

@@ -49,6 +49,77 @@ function getTwoFactorSigningKey(): Buffer | string {
   return configured || EPHEMERAL_2FA_HMAC_KEY;
 }
 
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
+function getSessionSigningKey(): Buffer | string {
+  const configured = cleanEnvValue(process.env.SESSION_SECRET);
+  return configured || EPHEMERAL_SESSION_SECRET;
+}
+
+function resolveSuperAdminCredentials(): {
+  email: string;
+  password: string;
+  missingVars: string[];
+} {
+  const email = cleanEnvValue(process.env.SUPER_ADMIN_EMAIL).toLowerCase();
+  const password = cleanEnvValue(process.env.SUPER_ADMIN_PASSWORD);
+  const missingVars: string[] = [];
+  if (!email) missingVars.push('SUPER_ADMIN_EMAIL');
+  if (!password) missingVars.push('SUPER_ADMIN_PASSWORD');
+  return { email, password, missingVars };
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+function signAdminEnvSessionToken(email: string, expiresAtMs: number): string {
+  const payload = Buffer.from(
+    JSON.stringify({ email, role: 'admin', level: 1, exp: expiresAtMs }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminEnvSessionToken(
+  token: string
+): { email: string; level: 1; expiresAtMs: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(parts[0])
+    .digest('base64url');
+  const bufA = Buffer.from(parts[1], 'utf8');
+  const bufB = Buffer.from(expectedSig, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      email?: string;
+      role?: string;
+      level?: number;
+      exp?: number;
+    };
+    if (
+      parsed.role !== 'admin' ||
+      parsed.level !== 1 ||
+      !parsed.email ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return { email: parsed.email, level: 1, expiresAtMs: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
 let cachedFirebaseWebApiKey: string | null = null;
 function resolveFirebaseWebApiKey(): string {
   if (cachedFirebaseWebApiKey !== null) return cachedFirebaseWebApiKey;
@@ -57,13 +128,24 @@ function resolveFirebaseWebApiKey(): string {
     cachedFirebaseWebApiKey = fromEnv;
     return fromEnv;
   }
-  try {
-    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { apiKey?: string };
-    cachedFirebaseWebApiKey = cleanEnvValue(parsed.apiKey);
-  } catch {
-    cachedFirebaseWebApiKey = '';
+  const candidatePaths = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    try {
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as { apiKey?: string };
+      const key = cleanEnvValue(parsed.apiKey);
+      if (key) {
+        cachedFirebaseWebApiKey = key;
+        return key;
+      }
+    } catch {
+      // try next path
+    }
   }
+  cachedFirebaseWebApiKey = '';
   return cachedFirebaseWebApiKey;
 }
 
@@ -901,35 +983,113 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
   };
 }
 
-async function startServer() {
-  const app = express();
-  app.set('trust proxy', 1);
-  app.disable('x-powered-by');
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
-    next();
-  });
-  app.use(compression());
-  app.use(express.json({ limit: '1mb' }));
-  app.use((err: { type?: string; status?: number }, _req: Request, res: Response, next: NextFunction) => {
-    if (err?.type === 'entity.parse.failed' || err?.status === 400) {
-      res.status(400).json({ error: 'Corpo do pedido JSON inválido.' });
-      return;
-    }
-    next(err);
-  });
+const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  next();
+});
+app.use(compression());
+app.use(express.json({ limit: '1mb' }));
+app.use((err: { type?: string; status?: number }, _req: Request, res: Response, next: NextFunction) => {
+  if (err?.type === 'entity.parse.failed' || err?.status === 400) {
+    res.status(400).json({ error: 'Corpo do pedido JSON inválido.' });
+    return;
+  }
+  next(err);
+});
 
-  const translateLimiter = createRateLimiter(120, 60 * 1000);
-  const geocodeLimiter = createRateLimiter(90, 60 * 1000);
-  const adminActionLimiter = createRateLimiter(30, 60 * 1000);
+const translateLimiter = createRateLimiter(120, 60 * 1000);
+const geocodeLimiter = createRateLimiter(90, 60 * 1000);
+const adminActionLimiter = createRateLimiter(30, 60 * 1000);
+const loginLimiter = createRateLimiter(12, 60 * 1000);
 
-  // Health probe endpoint for load balancers / auto-scaling checks
-  app.get('/api/health', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true });
+// Health probe endpoint for load balancers / auto-scaling checks
+app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+
+// Admin/Owner fallback authentication reading SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD from server env
+app.post('/api/auth/login', loginLimiter, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const creds = resolveSuperAdminCredentials();
+  if (creds.missingVars.length > 0) {
+    res.status(503).json({
+      ok: false,
+      code: 'MISSING_ADMIN_ENV',
+      missingVars: creds.missingVars,
+      error: `Variável não encontrada: ${creds.missingVars.join(', ')}. Configure nas variáveis de ambiente do servidor.`,
+    });
+    return;
+  }
+
+  const submittedEmail = String(req.body?.email || '').trim().toLowerCase();
+  const submittedPassword = String(req.body?.password || '');
+  if (!submittedEmail || !submittedPassword) {
+    res.status(400).json({
+      ok: false,
+      code: 'INVALID_INPUT',
+      error: 'Preencha o email e a senha.',
+    });
+    return;
+  }
+
+  if (!timingSafeTextEqual(submittedEmail, creds.email)) {
+    res.status(403).json({
+      ok: false,
+      code: 'NOT_ADMIN_EMAIL',
+      error: 'Email não é admin.',
+    });
+    return;
+  }
+
+  if (!timingSafeTextEqual(submittedPassword, creds.password)) {
+    res.status(401).json({
+      ok: false,
+      code: 'WRONG_PASSWORD',
+      error: 'Senha errada.',
+    });
+    return;
+  }
+
+  const expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
+  const token = signAdminEnvSessionToken(creds.email, expiresAtMs);
+  res.json({
+    ok: true,
+    token,
+    email: creds.email,
+    displayName: 'Proprietário NHIMY',
+    role: 'admin',
+    level: 1,
+    expiresAtMs,
   });
+});
+
+app.get('/api/auth/session', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authHeader = String(req.headers.authorization || '').trim();
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match?.[1]) {
+    res.status(401).json({ ok: false, error: 'Sessão não encontrada.' });
+    return;
+  }
+  const verified = verifyAdminEnvSessionToken(match[1].trim());
+  if (!verified) {
+    res.status(401).json({ ok: false, error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+  res.json({
+    ok: true,
+    email: verified.email,
+    role: 'admin',
+    level: verified.level,
+    expiresAtMs: verified.expiresAtMs,
+  });
+});
 
   // Exposes provisioned key safely to client Map loader with short cache to reduce load under high concurrency
   app.get('/api/maps-config', (_req, res) => {
@@ -1669,6 +1829,7 @@ async function startServer() {
     res.send(xml);
   });
 
+async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {
@@ -1712,10 +1873,17 @@ async function startServer() {
     });
   }
 
-  if (process.env.NODE_ENV === 'production' && !cleanEnvValue(process.env.TWO_FACTOR_SIGNING_SECRET)) {
-    console.warn(
-      'Warning: TWO_FACTOR_SIGNING_SECRET is not set; using ephemeral in-memory key for 2FA signing.'
-    );
+  if (process.env.NODE_ENV === 'production') {
+    if (!cleanEnvValue(process.env.TWO_FACTOR_SIGNING_SECRET)) {
+      console.warn(
+        'Warning: TWO_FACTOR_SIGNING_SECRET is not set; using ephemeral in-memory key for 2FA signing.'
+      );
+    }
+    if (!cleanEnvValue(process.env.SESSION_SECRET)) {
+      console.warn(
+        'Warning: SESSION_SECRET is not set; using ephemeral in-memory key for admin fallback sessions.'
+      );
+    }
   }
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
@@ -1734,7 +1902,16 @@ async function startServer() {
   process.once('SIGINT', () => handleShutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+const isDirectExecution =
+  !process.env.VERCEL &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectExecution) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

@@ -4048,6 +4048,30 @@ export function translateAppError(
   if (code === 'auth/popup-closed-by-user' || msg.includes('auth/popup-closed-by-user')) {
     return bundle.errors.authPopupClosed;
   }
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : '';
+    const isPt = bundle.errors.generic.startsWith('Não');
+    const isFr = bundle.errors.generic.startsWith('Impossible');
+    if (isFr) {
+      return `Domaine non autorisé dans Firebase Auth (${host || 'ce domaine'}). Ajoutez le domaine exact dans Firebase Console → Authentication → Settings → Authorized domains (projet stately-vista-xbcxw).`;
+    }
+    if (!isPt) {
+      return `Unauthorized domain in Firebase Auth (${host || 'this domain'}). Add the exact domain in Firebase Console → Authentication → Settings → Authorized domains (project stately-vista-xbcxw).`;
+    }
+    return `Domínio não autorizado no Firebase Auth (${host || 'este domínio'}). Adicione o domínio exato na Consola Firebase → Authentication → Settings → Authorized domains (projeto stately-vista-xbcxw).`;
+  }
+  if (code === 'WRONG_PASSWORD' || msg === 'WRONG_PASSWORD') {
+    return 'Senha errada.';
+  }
+  if (code === 'NOT_ADMIN_EMAIL' || msg === 'NOT_ADMIN_EMAIL') {
+    return 'Email não é admin.';
+  }
+  if (code === 'MISSING_ADMIN_ENV' || msg.startsWith('MISSING_ADMIN_ENV')) {
+    return msg.includes(':') ? msg.replace(/^MISSING_ADMIN_ENV:\s*/, '') : 'Variável não encontrada: SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD.';
+  }
 
   // Custom thrown codes across contexts/libs
   if (msg === 'NO_EMAIL_USER' || msg.includes('NO_EMAIL_USER')) return bundle.errors.authNoEmailUser;

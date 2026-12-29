@@ -2,10 +2,11 @@ import React from 'react';
 import { useTranslation } from '../../i18n';
 import { useGps } from '../../contexts/GpsContext';
 import { AutoTranslatedText } from '../common/AutoTranslatedText';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
 import { MessageSquareText, ShieldCheck, Star } from 'lucide-react';
 
 export const TestimonialsSection: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { allPublicReviews } = useGps();
   const latestReviews = allPublicReviews.slice(0, 6);
 
@@ -41,7 +42,7 @@ export const TestimonialsSection: React.FC = () => {
                         {rev.entityName}
                       </h3>
                       <p className="text-[11px] text-slate-500">
-                        {rev.touristName} · {rev.stayDate}
+                        {formatAnonymizedName(rev.touristName, language)} · {rev.stayDate}
                       </p>
                       {rev.serviceName && (
                         <p className="text-[11px] font-semibold text-[#EA580C] truncate mt-0.5">

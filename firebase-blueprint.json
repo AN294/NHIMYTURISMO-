@@ -11,6 +11,7 @@
         "role": { "type": "string", "enum": ["entity", "entity_staff", "tourist"] },
         "entityId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "mustChangePassword": { "type": "boolean" },
+        "entityInviteHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -92,6 +93,28 @@
         "gpsConfirmedByAdmin": { "type": "boolean" },
         "verificationStage": { "type": "string", "enum": ["pending_visit", "docs_checked", "gps_verified", "approved", "rejected"] },
         "verificationNote": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "entityStatus": { "type": "string", "enum": ["DRAFT", "PENDING_DATA", "PENDING_VERIFICATION", "VERIFIED", "REJECTED", "SUSPENDED", "EXPIRED_DOCUMENTS"] },
+        "entityStatusUpdatedAt": { "type": "string", "format": "date-time" },
+        "rejectionReason": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "rejectedAtMs": { "type": "number" },
+        "entityInviteHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "nif": { "type": "string", "minLength": 0, "maxLength": 20, "pattern": "^(|\\d{10}|\\d{9}[A-Z]{2}\\d{3})$" },
+        "alvaraNumber": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "alvaraExpiresAt": { "type": "string", "minLength": 0, "maxLength": 10, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "alvaraNotApplicable": { "type": "boolean" },
+        "alvaraNotApplicableReason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "alvaraNotApplicableByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "alvaraNotApplicableAtMs": { "type": "number" },
+        "alvaraStoragePath": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "alvaraFileName": { "type": "string", "minLength": 0, "maxLength": 140 },
+        "alvaraMimeType": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "alvaraUploadedAtMs": { "type": "number" },
+        "staffCount": { "type": "number" },
+        "capacityValue": { "type": "number" },
+        "capacityUnit": { "type": "string", "enum": ["quartos", "unidades", "mesas", "pessoas_grupo", "lugares", "postos", "leitos", "vagas", "cadeiras", "macas"] },
+        "complianceUpdatedAtMs": { "type": "number" },
+        "lastMonthlyClosingPeriod": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "lastMonthlyClosingSubmittedAtMs": { "type": "number" },
         "badgeProposal": { "type": "string", "enum": ["none", "grant", "remove"] },
         "badgeProposalReason": { "type": "string", "minLength": 0, "maxLength": 300 },
         "badgeProposedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
@@ -224,10 +247,20 @@
         "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "photoUrl": { "type": "string", "minLength": 0, "maxLength": 120000 },
         "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "nationality": { "type": "string", "enum": ["angola", "portugal", "brasil", "franca", "estados_unidos", "cabo_verde", "mocambique", "espanha", "alemanha", "italia", "outro"] },
+        "nationalityOther": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "originProvince": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "originCountry": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "travelerType": { "type": "array", "maxItems": 6 },
+        "travelCompanion": { "type": "string", "enum": ["", "sozinho", "familia", "grupo", "casal"] },
         "preferredLanguage": { "type": "string", "enum": ["pt", "en", "fr"] },
         "gpsSharingEnabled": { "type": "boolean" },
         "visitsCount": { "type": "number" },
         "lastVisitBookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "statsConsent": { "type": "boolean" },
+        "statsConsentUpdatedAtMs": { "type": "number" },
+        "accountDeleted": { "type": "boolean" },
+        "deletedAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -630,6 +663,8 @@
         "criteriaRatings": { "type": "object" },
         "rating": { "type": "number" },
         "comment": { "type": "string", "minLength": 3, "maxLength": 800 },
+        "placeActuallyExisted": { "type": "boolean" },
+        "nightsStayed": { "type": "string", "enum": ["1", "2", "3_plus"] },
         "replyText": { "type": "string", "minLength": 0, "maxLength": 600 },
         "repliedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
         "createdAtMs": { "type": "number" },
@@ -773,6 +808,163 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["entityId", "readerUid", "readIds", "updatedAt"]
+    },
+    "EntityMonthlyClosing": {
+      "title": "EntityMonthlyClosing",
+      "description": "Private immutable monthly operational and self-declared financial closing submitted by entity owner, with separate auditable Admin L1/L2 correction fields.",
+      "type": "object",
+      "properties": {
+        "periodKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entityOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "primaryProvinceId": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "systemCompletedBookingsCount": { "type": "number" },
+        "systemServiceUnitsCount": { "type": "number" },
+        "serviceUnitType": { "type": "string", "enum": ["nights", "services"] },
+        "systemCalculatedAtMs": { "type": "number" },
+        "declaredCompletedBookingsCount": { "type": "number" },
+        "declaredServiceUnitsCount": { "type": "number" },
+        "declaredRevenueAoa": { "type": "number" },
+        "declaredStaffCount": { "type": "number" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "submissionWindow": { "type": "string", "enum": ["on_time", "overdue"] },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "submittedAtMs": { "type": "number" },
+        "source": { "type": "string", "enum": ["entity_self_declared"] },
+        "adminCorrected": { "type": "boolean" },
+        "correctedCompletedBookingsCount": { "type": "number" },
+        "correctedServiceUnitsCount": { "type": "number" },
+        "correctedRevenueAoa": { "type": "number" },
+        "correctedStaffCount": { "type": "number" },
+        "correctionReason": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "correctedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "correctedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "correctedAtMs": { "type": "number" },
+        "correctionCount": { "type": "number" },
+        "correctedAt": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "periodKey", "entityId", "entityName", "entityOwnerUid", "category", "primaryProvinceId",
+        "systemCompletedBookingsCount", "systemServiceUnitsCount", "serviceUnitType", "systemCalculatedAtMs",
+        "declaredCompletedBookingsCount", "declaredServiceUnitsCount", "declaredRevenueAoa", "declaredStaffCount",
+        "submissionWindow", "submittedByUid", "submittedAtMs", "source", "submittedAt", "createdAt"
+      ]
+    },
+    "SearchLog": {
+      "title": "SearchLog",
+      "description": "Strictly anonymous search telemetry (zero UID, email, name, or IP). Note: public create relies on strict field allowlist until Firebase App Check is enabled.",
+      "type": "object",
+      "properties": {
+        "provinceId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "categorySlug": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "periodKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["provinceId", "categorySlug", "periodKey", "createdAt"]
+    },
+    "StatsMonthly": {
+      "title": "StatsMonthly",
+      "description": "Idempotent monthly aggregate snapshot generated manually by Admin Level 1 or 2 (completed bookings only; declared revenue clearly separated from system suggested counts).",
+      "type": "object",
+      "properties": {
+        "periodKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "searchesCount": { "type": "number" },
+        "newTouristsCount": { "type": "number" },
+        "completedBookingsCount": { "type": "number" },
+        "verifiedReviewsCount": { "type": "number" },
+        "monthlyClosingsSubmittedCount": { "type": "number" },
+        "closingSystemBookingsTotal": { "type": "number" },
+        "closingSystemUnitsTotal": { "type": "number" },
+        "closingDeclaredBookingsTotal": { "type": "number" },
+        "closingDeclaredUnitsTotal": { "type": "number" },
+        "closingDeclaredRevenueAoaTotal": { "type": "number" },
+        "byProvince": {
+          "type": "object",
+          "description": "Per-province buckets containing searches, completedBookings, verifiedReviews, declaredRevenueAoa, and optional additive fields (uniqueTourists, declaredServiceUnits, systemServiceUnits, topCategory, topCategorySearches, searchesByCategory)."
+        },
+        "byCategory": {
+          "type": "object",
+          "description": "Per-category buckets with searches, completedBookings, verifiedReviews, declaredRevenueAoa, and optional additive fields (ratingCount, ratingSum, averageRating, uniqueTourists, declaredServiceUnits, systemServiceUnits, currentAvgResponseMinutes, currentResponseEntitiesCount)."
+        },
+        "byNationality": {
+          "type": "object",
+          "description": "Optional privacy-masked nationality summary enforcing minGroupThreshold >= 3 (groups < 3 and not_informed < 3 folded into smallSample before saving). Contains newTourists, byProvince, and byCategory."
+        },
+        "truncatedSources": { "type": "array", "maxItems": 10 },
+        "generatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "generatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "generatedAtMs": { "type": "number" },
+        "generatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "periodKey", "searchesCount", "newTouristsCount", "completedBookingsCount", "verifiedReviewsCount",
+        "monthlyClosingsSubmittedCount", "closingSystemBookingsTotal", "closingSystemUnitsTotal",
+        "closingDeclaredBookingsTotal", "closingDeclaredUnitsTotal", "closingDeclaredRevenueAoaTotal",
+        "byProvince", "byCategory", "truncatedSources", "generatedByUid", "generatedByName", "generatedAtMs", "generatedAt"
+      ]
+    },
+    "EntityApplication": {
+      "title": "EntityApplication",
+      "description": "Public entity onboarding application reviewed by Admin Level 1 or 2 before creating an invite via createEntityWithInvite. Never creates a public entity directly.",
+      "type": "object",
+      "properties": {
+        "entityName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["hoteis", "alojamentos", "guias", "restaurantes", "transportes_experiencias", "saude"] },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "contactName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "contactEmail": { "type": "string", "minLength": 5, "maxLength": 160, "format": "email" },
+        "contactPhone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pending", "needs_changes", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "linkedEntityId": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityName", "category", "provinceId", "municipality", "contactName", "contactEmail", "contactPhone", "message", "status", "createdAt", "updatedAt"]
+    },
+    "GuideRequest": {
+      "title": "GuideRequest",
+      "description": "Single tourist guide request visible only to active guide entities in the same province (zero fan-out, zero tourist email or phone stored).",
+      "type": "object",
+      "properties": {
+        "touristUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "touristFirstName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "preferredDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "groupSize": { "type": "number", "minimum": 1, "maximum": 50 },
+        "language": { "type": "string", "enum": ["pt", "en", "fr", "other"] },
+        "languageOther": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["open", "accepted", "closed", "cancelled"] },
+        "acceptedEntityId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["touristUid", "touristFirstName", "provinceId", "preferredDate", "groupSize", "language", "message", "status", "createdAt", "updatedAt"]
+    },
+    "GuideRequestResponse": {
+      "title": "GuideRequestResponse",
+      "description": "Single response submitted by a province guide entity to an open GuideRequest, isolated per entityId.",
+      "type": "object",
+      "properties": {
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "responderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "proposedPriceAoa": { "type": "number", "minimum": 0, "maximum": 99999999 },
+        "status": { "type": "string", "enum": ["sent", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entityId", "entityName", "responderUid", "message", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -899,6 +1091,30 @@
     "/entities/{entityId}/notificationReads/{readerUid}": {
       "schema": { "$ref": "#/entities/EntityNotificationReads" },
       "description": "Per-user read notification state isolated per entity and authenticated reader UID."
+    },
+    "/entities/{entityId}/monthlyClosings/{periodKey}": {
+      "schema": { "$ref": "#/entities/EntityMonthlyClosing" },
+      "description": "Private immutable monthly closing declaration submitted by entity owner; auditable correction fields writable strictly by Admin Level 1 or 2."
+    },
+    "/searchLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SearchLog" },
+      "description": "Strictly anonymous public search telemetry; readable exclusively by Admin Level 1 or 2."
+    },
+    "/statsMonthly/{periodKey}": {
+      "schema": { "$ref": "#/entities/StatsMonthly" },
+      "description": "Idempotent monthly aggregate snapshot generated and readable exclusively by Admin Level 1 or 2."
+    },
+    "/entityApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/EntityApplication" },
+      "description": "Publicly submittable entity onboarding applications reviewed strictly by Admin Level 1 or 2 (no public reads, no direct entity creation)."
+    },
+    "/guideRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/GuideRequest" },
+      "description": "Single tourist request for a guide in a province (zero PII email/phone, no fan-out). Readable by owner tourist, Admin L1/L2, or active guide entities in that province."
+    },
+    "/guideRequests/{requestId}/responses/{entityId}": {
+      "schema": { "$ref": "#/entities/GuideRequestResponse" },
+      "description": "Guide entity responses isolated per entityId; readable by request tourist owner, Admin L1/L2, or that guide entity only."
     }
   }
 }

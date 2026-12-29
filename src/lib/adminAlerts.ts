@@ -1,7 +1,20 @@
 import { EntityProfileDoc, ModerationReportDoc } from '../types';
+import {
+  AlvarasExpiryTier,
+  evaluateAlvaraExpiry,
+  evaluateEntityComplianceCompleteness,
+} from './entityCompliance';
+import { evaluateEntityMonthlyClosingStatus } from './monthlyClosing';
 import { parseFirestoreTimestampMs } from './trustScore';
 
-export type AdminAlertKind = 'badge_expiring' | 'stale_gps' | 'stale_report';
+export type AdminAlertKind =
+  | 'badge_expiring'
+  | 'document_expiring'
+  | 'missing_compliance_data'
+  | 'monthly_closing_overdue'
+  | 'stale_gps'
+  | 'stale_report'
+  | 'missing_door_photo';
 export type AdminAlertSeverity = 'critical' | 'warning';
 
 export interface AdminAutoAlert {
@@ -14,6 +27,10 @@ export interface AdminAutoAlert {
   provinceId?: string;
   ageDays?: number;
   daysUntilExpiry?: number;
+  expiryTier?: AlvarasExpiryTier;
+  missingComplianceFields?: ('nif' | 'alvaraNumber' | 'alvaraExpiresAt' | 'alvaraDocument' | 'staffCount' | 'capacityValue')[];
+  missingConsecutiveMonths?: number;
+  closingPeriodKey?: string;
   referenceDateLabel?: string;
 }
 
@@ -75,6 +92,46 @@ export function computeAdminAutoAlerts(
       }
     }
 
+    // 1b. Alvará / SIGTUR expiry alerts (4 levels: d30, d15, d7, expired) — respects Admin exemption
+    const alvaraExpiry = evaluateAlvaraExpiry(ent, nowMs);
+    if (alvaraExpiry) {
+      alerts.push({
+        id: `doc_${ent.id}`,
+        kind: 'document_expiring',
+        severity: alvaraExpiry.tier === 'expired' || alvaraExpiry.tier === 'd7' ? 'critical' : 'warning',
+        targetType: 'entity',
+        targetId: ent.id,
+        title: ent.name,
+        provinceId: ent.primaryProvinceId,
+        daysUntilExpiry: alvaraExpiry.daysUntilExpiry,
+        expiryTier: alvaraExpiry.tier,
+        referenceDateLabel: alvaraExpiry.expiresAt,
+      });
+    }
+
+    // 1c. Existing/new entities missing fiscal, license, staff, or capacity fields (non-blocking pendency)
+    if (ent.verificationStage !== 'rejected') {
+      const compliance = evaluateEntityComplianceCompleteness(ent);
+      if (!compliance.isComplete) {
+        const createdMs =
+          parseFirestoreTimestampMs(ent.createdAt) ??
+          parseFirestoreTimestampMs(ent.updatedAt);
+        const ageDays =
+          createdMs !== null ? Math.max(0, Math.floor((nowMs - createdMs) / DAY_MS)) : 0;
+        alerts.push({
+          id: `comp_${ent.id}`,
+          kind: 'missing_compliance_data',
+          severity: 'warning',
+          targetType: 'entity',
+          targetId: ent.id,
+          title: ent.name,
+          provinceId: ent.primaryProvinceId,
+          ageDays,
+          missingComplianceFields: compliance.missingFields,
+        });
+      }
+    }
+
     // 2. GPS verification pending for more than 7 days (strictly from real timestamps)
     const isPendingGps =
       !ent.hasValidGps ||
@@ -97,6 +154,54 @@ export function computeAdminAutoAlerts(
           title: ent.name,
           provinceId: ent.primaryProvinceId,
           ageDays,
+        });
+      }
+    }
+
+    // 2b. Existing active entities missing a real door photo (listed as pending without unpublishing)
+    if (ent.isActive !== false && ent.verificationStage !== 'rejected') {
+      const doorPhoto = String(ent.entrancePhotoUrl || '').trim();
+      const validDoorPhoto =
+        doorPhoto.length >= 5 && /^(https?:\/\/|\/)/i.test(doorPhoto);
+      if (!validDoorPhoto) {
+        const createdMs =
+          parseFirestoreTimestampMs(ent.createdAt) ??
+          parseFirestoreTimestampMs(ent.updatedAt);
+        const ageDays =
+          createdMs !== null ? Math.max(0, Math.floor((nowMs - createdMs) / DAY_MS)) : 0;
+        alerts.push({
+          id: `photo_${ent.id}`,
+          kind: 'missing_door_photo',
+          severity: 'critical',
+          targetType: 'entity',
+          targetId: ent.id,
+          title: ent.name,
+          provinceId: ent.primaryProvinceId,
+          ageDays,
+        });
+      }
+    }
+
+    // 2c. Monthly closing overdue (manual Admin alert only — NEVER auto-suspends or auto-removes highlight)
+    // Respects retroactive cutoff: max(MONTHLY_CLOSING_LAUNCH_PERIOD, entity createdAt month).
+    if (
+      ent.isActive !== false &&
+      ent.verificationStage !== 'rejected' &&
+      ent.entityStatus !== 'DRAFT'
+    ) {
+      const closingEval = evaluateEntityMonthlyClosingStatus(ent, null, nowMs);
+      if (closingEval.requiresAttention) {
+        alerts.push({
+          id: `mc_${ent.id}_${closingEval.periodKey}`,
+          kind: 'monthly_closing_overdue',
+          severity: closingEval.missingConsecutiveMonths >= 2 ? 'critical' : 'warning',
+          targetType: 'entity',
+          targetId: ent.id,
+          title: ent.name,
+          provinceId: ent.primaryProvinceId,
+          missingConsecutiveMonths: closingEval.missingConsecutiveMonths,
+          closingPeriodKey: closingEval.periodKey,
+          referenceDateLabel: closingEval.periodKey,
         });
       }
     }
@@ -130,7 +235,10 @@ export function computeAdminAutoAlerts(
     if (a.severity !== b.severity) {
       return a.severity === 'critical' ? -1 : 1;
     }
-    if (a.kind === 'badge_expiring' && b.kind === 'badge_expiring') {
+    if (
+      (a.kind === 'badge_expiring' || a.kind === 'document_expiring') &&
+      (b.kind === 'badge_expiring' || b.kind === 'document_expiring')
+    ) {
       return (a.daysUntilExpiry ?? 0) - (b.daysUntilExpiry ?? 0);
     }
     return (b.ageDays ?? 0) - (a.ageDays ?? 0);

@@ -26,13 +26,18 @@ import {
   formatWaitingDuration,
   SLOW_REPLY_THRESHOLD_MS,
 } from '../../lib/chatService';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
 import { CategorySpecificModule } from './CategorySpecificModule';
 import { EntityLoginView } from './EntityLoginView';
 import { EntityMediaUploader } from '../../components/entity/EntityMediaUploader';
 import { ProfileChecklistCard } from '../../components/entity/ProfileChecklistCard';
+import { EntityTrustScoreCard } from '../../components/entity/EntityTrustScoreCard';
+import { EntityGuideRequestsCard } from '../../components/entity/EntityGuideRequestsCard';
 import { EntityInsightsCard } from '../../components/entity/EntityInsightsCard';
 import { AssistedTranslationPanel } from '../../components/entity/AssistedTranslationPanel';
 import { PromotionsSeasonalitySection } from '../../components/entity/PromotionsSeasonalitySection';
+import { EntityComplianceSection } from '../../components/entity/EntityComplianceSection';
+import { EntityMonthlyClosingCard } from '../../components/entity/EntityMonthlyClosingCard';
 import { EntityStaffManager } from '../../components/entity/EntityStaffManager';
 import { EntityNotificationsBell } from '../../components/entity/EntityNotificationsBell';
 import {
@@ -219,6 +224,8 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
   const [revExporting, setRevExporting] = useState<'csv' | 'pdf' | null>(null);
   const [revExportNotice, setRevExportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const [openGuideRequestsCount, setOpenGuideRequestsCount] = useState(0);
+
   // Real-time notifications derived exclusively from live Firestore state (Fase C - Item 20)
   const entityNotifications = useMemo(() => {
     if (!entityProfile) return [];
@@ -227,10 +234,11 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
       bookings,
       reviews,
       isStaffMember,
+      openGuideRequestsCount,
       nowMs,
       language,
     });
-  }, [entityProfile, bookings, reviews, isStaffMember, nowMs, language]);
+  }, [entityProfile, bookings, reviews, isStaffMember, openGuideRequestsCount, nowMs, language]);
 
   const sortedCalendarSlots = useMemo(
     () =>
@@ -955,22 +963,27 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pt-20 pb-16">
       {/* Top Bar of Entity Dashboard */}
-      <div className="bg-[#0B2545] text-white border-b border-white/10">
+      <div className="bg-gradient-to-b from-[#0B2545] to-[#0E2E54] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-orange-300 flex flex-wrap items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-orange-300 flex flex-wrap items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>{t.entityPanel.panelBadge}</span>
               {isStaffMember && (
-                <span className="px-2 py-0.5 rounded bg-white/15 text-white border border-white/20 text-[10px]">
-                  Equipa · {entityProfile.staffRoleLabel === 'gerente' ? 'Gerente' : 'Receção'}
-                </span>
+                <>
+                  <span className="text-white/30" aria-hidden="true">·</span>
+                  <span className="text-slate-200 tracking-wider">
+                    Equipa ({entityProfile.staffRoleLabel === 'gerente' ? 'Gerente' : 'Receção'})
+                  </span>
+                </>
               )}
             </span>
-            <h1 className="text-xl sm:text-2xl font-black mt-0.5">{entityProfile.name}</h1>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-[-0.02em] mt-0.5 truncate">
+              {entityProfile.name}
+            </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <EntityNotificationsBell
               notifications={entityNotifications}
               readIds={notificationReadIds}
@@ -991,16 +1004,16 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
             />
             <button
               onClick={() => onPreviewPublicPage(buildLivePublicPreview())}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white text-xs font-bold shadow-md hover:shadow-lg transition-all flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white text-xs font-bold shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-[transform,box-shadow] flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Eye className="w-4 h-4" />
+              <Eye className="w-3.5 h-3.5 shrink-0" />
               <span>{t.entityPanel.viewMyPublicPageBtn}</span>
             </button>
             <button
               onClick={logout}
-              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white text-xs font-semibold border border-white/15 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>{t.entityPanel.logoutBtn}</span>
             </button>
           </div>
@@ -1009,7 +1022,7 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Sidebar Navigation (Responsive horizontal strip on mobile, sticky vertical rail on desktop) */}
-        <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-2.5 lg:sticky lg:top-24 overflow-x-auto">
+        <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-xs p-2.5 lg:sticky lg:top-24 overflow-x-auto">
           <nav className="flex lg:flex-col gap-1 min-w-max lg:min-w-0">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -1124,6 +1137,20 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                 }}
               />
 
+              <EntityTrustScoreCard
+                entityProfile={entityProfile}
+                catalogCount={catalogItems.length}
+                reviews={reviews}
+              />
+
+              {authUser && entityProfile.category === 'guias' && (
+                <EntityGuideRequestsCard
+                  entityProfile={entityProfile}
+                  callerUid={authUser.uid}
+                  onCountChange={setOpenGuideRequestsCount}
+                />
+              )}
+
               <EntityInsightsCard
                 provinceName={provinceObj.name}
                 categoryLabel={currentCategoryLabel}
@@ -1147,7 +1174,9 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                         className="p-3 rounded-xl bg-white border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs"
                       >
                         <div>
-                          <strong className="text-[#0B2545]">{conv.touristName}</strong>
+                          <strong className="text-[#0B2545]">
+                            {formatAnonymizedName(conv.touristName, language)}
+                          </strong>
                           <span className="text-amber-800 ml-2 font-semibold tabular-nums">
                             {t.chat.awaitingReplyLabel}{' '}
                             {formatWaitingDuration(conv.awaitingEntityReplySinceMs, nowMs)}
@@ -1165,6 +1194,48 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                         </button>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {(entityProfile.entityStatus === 'REJECTED' ||
+                entityProfile.verificationStage === 'rejected') && (
+                <div
+                  role="alert"
+                  className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-xs text-rose-950 flex items-start gap-3 shadow-sm"
+                >
+                  <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <h3 className="text-sm font-extrabold text-rose-900">
+                      {language === 'en'
+                        ? 'Verification rejected — action required'
+                        : language === 'fr'
+                          ? 'Vérification rejetée — action requise'
+                          : 'Verificação rejeitada — ação necessária'}
+                    </h3>
+                    <p className="font-semibold text-rose-900 break-words">
+                      <span className="uppercase tracking-wider text-[10px] font-extrabold text-rose-700 mr-1.5">
+                        {language === 'en'
+                          ? 'Reason:'
+                          : language === 'fr'
+                            ? 'Motif :'
+                            : 'Motivo:'}
+                      </span>
+                      {entityProfile.rejectionReason ||
+                        entityProfile.verificationNote ||
+                        (language === 'en'
+                          ? 'Please review your entity data, door photo, and GPS location and resubmit.'
+                          : language === 'fr'
+                            ? 'Veuillez vérifier vos données, la photo de la porte et le GPS puis soumettre à nouveau.'
+                            : 'Revê os dados da entidade, a foto da porta e o GPS, e guarda novamente para nova análise.')}
+                    </p>
+                    <p className="text-rose-800">
+                      {language === 'en'
+                        ? 'Update the missing or incorrect items in your profile and save. Your status will automatically return to Pending verification.'
+                        : language === 'fr'
+                          ? 'Corrigez les éléments manquants ou incorrects et enregistrez. Votre statut repassera automatiquement en attente de vérification.'
+                          : 'Corrige os dados em falta ou incorretos e guarda as alterações. O teu estado voltará automaticamente para Em verificação.'}
+                    </p>
                   </div>
                 </div>
               )}
@@ -1268,6 +1339,24 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                   <span>{t.entityPanel.viewMyPublicPageBtn}</span>
                 </button>
               </div>
+
+              {!isStaffMember && authUser && (
+                <EntityComplianceSection
+                  entity={entityProfile}
+                  ownerUid={entityProfile.ownerUid || authUser.uid}
+                  isStaffMember={isStaffMember}
+                  onSavePatch={updateEntityProfile}
+                />
+              )}
+
+              {authUser && (
+                <EntityMonthlyClosingCard
+                  entity={entityProfile}
+                  currentUid={authUser.uid}
+                  isStaffMember={isStaffMember}
+                  language={language}
+                />
+              )}
             </div>
           )}
 
@@ -2064,7 +2153,7 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                       <div className="space-y-1 text-xs min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h4 className="text-sm font-bold text-[#0B2545]">
-                            {bk.touristName}
+                            {formatAnonymizedName(bk.touristName, language)}
                           </h4>
                           <span
                             className={`px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -3002,7 +3091,9 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <strong className="text-sm text-[#0B2545]">{rev.touristName}</strong>
+                          <strong className="text-sm text-[#0B2545]">
+                            {formatAnonymizedName(rev.touristName, language)}
+                          </strong>
                           {rev.serviceName && (
                             <span className="ml-2 text-slate-500 font-semibold">
                               · {rev.serviceName}
@@ -3306,21 +3397,39 @@ export const EntityDashboardView: React.FC<EntityDashboardViewProps> = ({
               <button
                 onClick={async () => {
                   const coordsValid = isValidAngolaCoordinates(gpsLat, gpsLng);
+                  const cleanDoorPhoto = entrancePhotoUrl.trim();
+                  const hasValidDoorPhoto =
+                    cleanDoorPhoto.length >= 5 && /^(https?:\/\/|\/)/i.test(cleanDoorPhoto);
                   const coordsChanged =
                     Math.abs(gpsLat - (entityProfile.latitude || 0)) > 0.00001 ||
                     Math.abs(gpsLng - (entityProfile.longitude || 0)) > 0.00001;
+                  const methodChanged = gpsDraftMethod !== entityProfile.gpsMethod;
+                  const needsAdminConfirm =
+                    coordsChanged || methodChanged || !entityProfile.gpsConfirmedByAdmin;
+
                   await updateEntityProfile({
                     latitude: coordsValid ? gpsLat : 0,
                     longitude: coordsValid ? gpsLng : 0,
                     gpsMethod: gpsDraftMethod,
                     hasValidGps: coordsValid,
-                    gpsConfirmedByAdmin: coordsChanged ? false : Boolean(entityProfile.gpsConfirmedByAdmin),
+                    gpsConfirmedByAdmin: needsAdminConfirm
+                      ? false
+                      : Boolean(entityProfile.gpsConfirmedByAdmin),
+                    ...(needsAdminConfirm ? { verificationStage: 'pending_visit' as const } : {}),
                     primaryProvinceId: primaryProvId,
                     otherProvinces: otherProvinces.slice(0, 21),
                     municipality: municipality.trim(),
                     referencePoint: referencePoint.trim(),
-                    entrancePhotoUrl: entrancePhotoUrl.trim(),
+                    entrancePhotoUrl: cleanDoorPhoto,
                   });
+
+                  if (!hasValidDoorPhoto) {
+                    setGeoError(translateError('MISSING_DOOR_PHOTO'));
+                  } else if (needsAdminConfirm) {
+                    setGeoError(translateError('GPS_ADMIN_CONFIRMATION_REQUIRED'));
+                  } else {
+                    setGeoError(null);
+                  }
                   notifySaved();
                 }}
                 className="px-5 py-2.5 rounded-xl bg-[#EA580C] hover:bg-[#F97316] text-white text-xs font-bold cursor-pointer"

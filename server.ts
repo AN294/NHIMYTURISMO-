@@ -304,8 +304,30 @@ function resolveSmtpConfig() {
   return { host, port, secure, user, pass, from, configured };
 }
 
+interface ReportPdfCategoryRow {
+  category: string;
+  searches: number;
+  completedBookings: number;
+  uniqueTourists: number;
+  declaredServiceUnits: number;
+  verifiedReviews: number;
+  averageRating: number | null;
+  declaredRevenueAoa: number;
+  currentAvgResponseMinutes: number | null;
+  currentResponseEntitiesCount: number;
+}
+
+interface ReportPdfNationalityBucket {
+  groups: Record<string, number>;
+  smallSample: number;
+  notInformed: number;
+  totalDistinct: number;
+}
+
 interface ReportPdfInput {
   reportName: string;
+  reportType: 'operational' | 'by_category' | 'by_nationality';
+  statsPeriodKey?: string;
   frequency: 'weekly' | 'monthly';
   scopeLabel: string;
   periodLabel: string;
@@ -326,15 +348,34 @@ interface ReportPdfInput {
     newEntitiesInPeriod: number;
     newTouristsInPeriod: number;
   };
+  statsSummary?: {
+    searchesCount: number;
+    newTouristsCount: number;
+    completedBookingsCount: number;
+    verifiedReviewsCount: number;
+    monthlyClosingsSubmittedCount: number;
+    closingDeclaredRevenueAoaTotal: number;
+    truncatedSources: string[];
+  };
   provincesSummary: Array<{
     name: string;
     activeEntities: number;
     verifiedEntities: number;
     sosCount: number;
     reportsCount: number;
+    declaredRevenueAoa?: number;
   }>;
+  categorySummary: ReportPdfCategoryRow[];
+  nationalitySummary?: {
+    minGroupThreshold: number;
+    newTourists: ReportPdfNationalityBucket;
+    byProvince: Array<{ key: string; bucket: ReportPdfNationalityBucket }>;
+    byCategory: Array<{ key: string; bucket: ReportPdfNationalityBucket }>;
+  };
   alertHighlights: string[];
 }
+
+const MAX_SAFE_CURRENCY_AOA = 999_999_999_999;
 
 function safeInt(val: unknown): number {
   const n = Number(val);
@@ -342,13 +383,103 @@ function safeInt(val: unknown): number {
   return Math.min(1_000_000, Math.round(n));
 }
 
+function safeCurrency(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(MAX_SAFE_CURRENCY_AOA, Math.round(n));
+}
+
+function safeFloatOrNull(val: unknown, max: number): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.min(max, Math.round(n * 100) / 100);
+}
+
+function formatAoaPdf(amount: number): string {
+  const safe = safeCurrency(amount);
+  return `${String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} Kz`;
+}
+
+function sanitizeNationalityBucket(raw: unknown): ReportPdfNationalityBucket {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawGroups = obj.groups && typeof obj.groups === 'object' ? (obj.groups as Record<string, unknown>) : {};
+  const groups: Record<string, number> = {};
+  const groupKeys = Object.keys(rawGroups).slice(0, 15);
+  for (const k of groupKeys) {
+    const cleanKey = String(k || '').trim().slice(0, 40);
+    const count = safeInt(rawGroups[k]);
+    // Privacy defense-in-depth: never render isolated groups < 3
+    if (cleanKey && count >= 3) {
+      groups[cleanKey] = count;
+    }
+  }
+  return {
+    groups,
+    smallSample: safeInt(obj.smallSample),
+    notInformed: safeInt(obj.notInformed),
+    totalDistinct: safeInt(obj.totalDistinct),
+  };
+}
+
 function sanitizeReportPdfPayload(body: Record<string, unknown>, fallbackUser: string): ReportPdfInput {
   const rawKpis = (body?.kpis && typeof body.kpis === 'object' ? body.kpis : {}) as Record<string, unknown>;
   const rawProvinces = Array.isArray(body?.provincesSummary) ? body.provincesSummary.slice(0, 21) : [];
   const rawAlerts = Array.isArray(body?.alertHighlights) ? body.alertHighlights.slice(0, 15) : [];
+  const rawCategories = Array.isArray(body?.categorySummary) ? body.categorySummary.slice(0, 6) : [];
+  const rawType = String(body?.reportType || 'operational');
+  const reportType: ReportPdfInput['reportType'] =
+    rawType === 'by_category' || rawType === 'by_nationality' ? rawType : 'operational';
+  const rawPeriodKey = String(body?.statsPeriodKey || '').trim();
+  const statsPeriodKey = /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(rawPeriodKey) ? rawPeriodKey : undefined;
+
+  let statsSummary: ReportPdfInput['statsSummary'];
+  if (body?.statsSummary && typeof body.statsSummary === 'object') {
+    const rs = body.statsSummary as Record<string, unknown>;
+    statsSummary = {
+      searchesCount: safeInt(rs.searchesCount),
+      newTouristsCount: safeInt(rs.newTouristsCount),
+      completedBookingsCount: safeInt(rs.completedBookingsCount),
+      verifiedReviewsCount: safeInt(rs.verifiedReviewsCount),
+      monthlyClosingsSubmittedCount: safeInt(rs.monthlyClosingsSubmittedCount),
+      closingDeclaredRevenueAoaTotal: safeCurrency(rs.closingDeclaredRevenueAoaTotal),
+      truncatedSources: Array.isArray(rs.truncatedSources)
+        ? rs.truncatedSources.slice(0, 10).map((s) => String(s || '').trim().slice(0, 40)).filter(Boolean)
+        : [],
+    };
+  }
+
+  let nationalitySummary: ReportPdfInput['nationalitySummary'];
+  if (body?.nationalitySummary && typeof body.nationalitySummary === 'object') {
+    const rn = body.nationalitySummary as Record<string, unknown>;
+    const rawThreshold = safeInt(rn.minGroupThreshold);
+    const minGroupThreshold = rawThreshold >= 3 ? rawThreshold : 3;
+    const rawByProv = Array.isArray(rn.byProvince) ? rn.byProvince.slice(0, 21) : [];
+    const rawByCat = Array.isArray(rn.byCategory) ? rn.byCategory.slice(0, 6) : [];
+    nationalitySummary = {
+      minGroupThreshold,
+      newTourists: sanitizeNationalityBucket(rn.newTourists),
+      byProvince: rawByProv
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          key: String(item.key || '').trim().slice(0, 50),
+          bucket: sanitizeNationalityBucket(item.bucket),
+        }))
+        .filter((x) => x.key.length > 0),
+      byCategory: rawByCat
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          key: String(item.key || '').trim().slice(0, 50),
+          bucket: sanitizeNationalityBucket(item.bucket),
+        }))
+        .filter((x) => x.key.length > 0),
+    };
+  }
 
   return {
     reportName: String(body?.reportName || 'Relatório Operacional NHIMY TURISMO').trim().slice(0, 120),
+    reportType,
+    statsPeriodKey,
     frequency: body?.frequency === 'monthly' ? 'monthly' : 'weekly',
     scopeLabel: String(body?.scopeLabel || 'Nacional (21 províncias)').trim().slice(0, 100),
     periodLabel: String(body?.periodLabel || 'Últimos 7 dias').trim().slice(0, 120),
@@ -369,6 +500,7 @@ function sanitizeReportPdfPayload(body: Record<string, unknown>, fallbackUser: s
       newEntitiesInPeriod: safeInt(rawKpis.newEntitiesInPeriod),
       newTouristsInPeriod: safeInt(rawKpis.newTouristsInPeriod),
     },
+    statsSummary,
     provincesSummary: rawProvinces
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
       .map((item) => ({
@@ -377,8 +509,26 @@ function sanitizeReportPdfPayload(body: Record<string, unknown>, fallbackUser: s
         verifiedEntities: safeInt(item.verifiedEntities),
         sosCount: safeInt(item.sosCount),
         reportsCount: safeInt(item.reportsCount),
+        declaredRevenueAoa:
+          item.declaredRevenueAoa !== undefined ? safeCurrency(item.declaredRevenueAoa) : undefined,
       }))
       .filter((p) => p.name.length > 0),
+    categorySummary: rawCategories
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        category: String(item.category || '').trim().slice(0, 60),
+        searches: safeInt(item.searches),
+        completedBookings: safeInt(item.completedBookings),
+        uniqueTourists: safeInt(item.uniqueTourists),
+        declaredServiceUnits: safeInt(item.declaredServiceUnits),
+        verifiedReviews: safeInt(item.verifiedReviews),
+        averageRating: safeFloatOrNull(item.averageRating, 5),
+        declaredRevenueAoa: safeCurrency(item.declaredRevenueAoa),
+        currentAvgResponseMinutes: safeFloatOrNull(item.currentAvgResponseMinutes, 1_000_000),
+        currentResponseEntitiesCount: safeInt(item.currentResponseEntitiesCount),
+      }))
+      .filter((c) => c.category.length > 0),
+    nationalitySummary,
     alertHighlights: rawAlerts
       .map((a) => String(a || '').trim().slice(0, 180))
       .filter((a) => a.length > 0),
@@ -395,12 +545,18 @@ function buildReportPdfBuffer(input: ReportPdfInput): Promise<Buffer> {
       doc.on('error', reject);
 
       // Header Banner
+      const headerSubtitle =
+        input.reportType === 'by_category'
+          ? 'NHIMY TURISMO · RELATÓRIO POR CATEGORIA (STATSMONTHLY)'
+          : input.reportType === 'by_nationality'
+            ? 'NHIMY TURISMO · RELATÓRIO POR NACIONALIDADE (LIMIAR >= 3)'
+            : 'NHIMY TURISMO · RELATÓRIO OPERACIONAL (DADOS REAIS FIRESTORE)';
       doc.rect(44, 44, doc.page.width - 88, 74).fill('#0B2545');
       doc
         .fillColor('#FDBA74')
         .fontSize(9)
         .font('Helvetica-Bold')
-        .text('NHIMY TURISMO · RELATÓRIO OPERACIONAL (DADOS REAIS FIRESTORE)', 60, 58);
+        .text(headerSubtitle, 60, 58);
       doc
         .fillColor('#FFFFFF')
         .fontSize(16)
@@ -498,30 +654,201 @@ function buildReportPdfBuffer(input: ReportPdfInput): Promise<Buffer> {
         y = 48;
       }
 
-      // Section 3: Automatic Alerts Highlights
-      doc.fillColor('#0B2545').fontSize(12).font('Helvetica-Bold').text('3. Alertas Automáticos em Destaque', 44, y);
-      y += 16;
-      if (input.alertHighlights.length === 0) {
-        doc.fillColor('#065F46').fontSize(9).font('Helvetica').text('Nenhum alerta automático crítico ativo neste momento.', 44, y);
+      // Section 3: Automatic Alerts Highlights (operational reports)
+      if (input.reportType === 'operational') {
+        doc.fillColor('#0B2545').fontSize(12).font('Helvetica-Bold').text('3. Alertas Automáticos em Destaque', 44, y);
         y += 16;
-      } else {
-        for (const item of input.alertHighlights) {
-          if (y > doc.page.height - 70) {
-            doc.addPage();
-            y = 48;
+        if (input.alertHighlights.length === 0) {
+          doc.fillColor('#065F46').fontSize(9).font('Helvetica').text('Nenhum alerta automático crítico ativo neste momento.', 44, y);
+          y += 16;
+        } else {
+          for (const item of input.alertHighlights) {
+            if (y > doc.page.height - 70) {
+              doc.addPage();
+              y = 48;
+            }
+            doc.fillColor('#334155').fontSize(8.5).font('Helvetica').text(`• ${item}`, 50, y, { width: doc.page.width - 100 });
+            y += 14;
           }
-          doc.fillColor('#334155').fontSize(8.5).font('Helvetica').text(`• ${item}`, 50, y, { width: doc.page.width - 100 });
+        }
+      }
+
+      // Optional Monthly Snapshot Summary (when statsMonthly period is attached)
+      if (input.statsSummary) {
+        y += 14;
+        if (y > doc.page.height - 150) {
+          doc.addPage();
+          y = 48;
+        }
+        doc
+          .fillColor('#0B2545')
+          .fontSize(12)
+          .font('Helvetica-Bold')
+          .text(
+            `Resumo Mensal Persistido (statsMonthly${input.statsPeriodKey ? ` · ${input.statsPeriodKey}` : ''})`,
+            44,
+            y
+          );
+        y += 16;
+        doc.roundedRect(44, y, doc.page.width - 88, 44, 4).fillAndStroke('#F8FAFC', '#CBD5E1');
+        doc.fillColor('#334155').fontSize(8.5).font('Helvetica');
+        doc.text(
+          `Pesquisas (searchLogs): ${input.statsSummary.searchesCount}   ·   Novos turistas: ${input.statsSummary.newTouristsCount}   ·   Reservas concluídas: ${input.statsSummary.completedBookingsCount}   ·   Avaliações verificadas: ${input.statsSummary.verifiedReviewsCount}`,
+          52,
+          y + 9,
+          { width: doc.page.width - 104 }
+        );
+        doc.fillColor('#0B2545').font('Helvetica-Bold').text(
+          `Fechos submetidos: ${input.statsSummary.monthlyClosingsSubmittedCount}   ·   Faturação declarada (não auditada): ${formatAoaPdf(input.statsSummary.closingDeclaredRevenueAoaTotal)}`,
+          52,
+          y + 24,
+          { width: doc.page.width - 104 }
+        );
+        y += 52;
+        if (input.statsSummary.truncatedSources.length > 0) {
+          doc
+            .fillColor('#B45309')
+            .fontSize(8)
+            .font('Helvetica')
+            .text(
+              `Aviso: fontes truncadas neste snapshot: ${input.statsSummary.truncatedSources.join(', ')}.`,
+              44,
+              y,
+              { width: doc.page.width - 88 }
+            );
           y += 14;
         }
       }
 
-      // Transparent footer
+      // Section: Category Summary (by_category report)
+      if (input.reportType === 'by_category') {
+        y += 12;
+        if (y > doc.page.height - 170) {
+          doc.addPage();
+          y = 48;
+        }
+        doc
+          .fillColor('#0B2545')
+          .fontSize(12)
+          .font('Helvetica-Bold')
+          .text('Desempenho por Categoria (statsMonthly)', 44, y);
+        y += 16;
+
+        if (input.categorySummary.length === 0) {
+          doc.fillColor('#64748B').fontSize(9).font('Helvetica').text('Sem dados de categorias para este período.', 44, y);
+          y += 18;
+        } else {
+          doc.rect(44, y, doc.page.width - 88, 20).fill('#0B2545');
+          doc.fillColor('#FFFFFF').fontSize(7.5).font('Helvetica-Bold');
+          doc.text('Categoria', 50, y + 6, { width: 105 });
+          doc.text('Pesq.', 158, y + 6, { width: 38, align: 'right' });
+          doc.text('Res.', 200, y + 6, { width: 36, align: 'right' });
+          doc.text('Tur.', 240, y + 6, { width: 36, align: 'right' });
+          doc.text('Unid.', 280, y + 6, { width: 38, align: 'right' });
+          doc.text('Aval.', 322, y + 6, { width: 42, align: 'right' });
+          doc.text('Resp.*', 368, y + 6, { width: 48, align: 'right' });
+          doc.text('Receita AOA**', 420, y + 6, { width: 120, align: 'right' });
+          y += 20;
+
+          for (let idx = 0; idx < input.categorySummary.length; idx += 1) {
+            if (y > doc.page.height - 80) {
+              doc.addPage();
+              y = 48;
+            }
+            const row = input.categorySummary[idx];
+            doc.rect(44, y, doc.page.width - 88, 19).fill(idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC');
+            doc.fillColor('#0F172A').fontSize(7.5).font('Helvetica');
+            doc.text(row.category, 50, y + 5, { width: 105 });
+            doc.text(String(row.searches), 158, y + 5, { width: 38, align: 'right' });
+            doc.text(String(row.completedBookings), 200, y + 5, { width: 36, align: 'right' });
+            doc.text(String(row.uniqueTourists), 240, y + 5, { width: 36, align: 'right' });
+            doc.text(String(row.declaredServiceUnits), 280, y + 5, { width: 38, align: 'right' });
+            doc.text(row.averageRating !== null ? row.averageRating.toFixed(1) : '—', 322, y + 5, { width: 42, align: 'right' });
+            doc.text(
+              row.currentAvgResponseMinutes !== null ? `${Math.round(row.currentAvgResponseMinutes)}m` : '—',
+              368,
+              y + 5,
+              { width: 48, align: 'right' }
+            );
+            doc.text(formatAoaPdf(row.declaredRevenueAoa), 420, y + 5, { width: 120, align: 'right' });
+            y += 19;
+          }
+          y += 8;
+          doc
+            .fillColor('#64748B')
+            .fontSize(7.5)
+            .font('Helvetica')
+            .text(
+              '* Resp.: média acumulada ATUAL das entidades ativas da categoria (não exclusiva do mês). ** Receita AOA: valores autodeclarados nos fechos mensais (não auditados).',
+              44,
+              y,
+              { width: doc.page.width - 88 }
+            );
+          y += 16;
+        }
+      }
+
+      // Section: Nationality Summary (by_nationality report — masked >= 3)
+      if (input.reportType === 'by_nationality' && input.nationalitySummary) {
+        const ns = input.nationalitySummary;
+        y += 12;
+        if (y > doc.page.height - 150) {
+          doc.addPage();
+          y = 48;
+        }
+        doc
+          .fillColor('#0B2545')
+          .fontSize(12)
+          .font('Helvetica-Bold')
+          .text(`Nacionalidade dos Turistas (limiar mínimo: ${ns.minGroupThreshold} turistas)`, 44, y);
+        y += 16;
+
+        const renderBucketBlock = (label: string, bucket: ReportPdfNationalityBucket) => {
+          if (y > doc.page.height - 80) {
+            doc.addPage();
+            y = 48;
+          }
+          const entries = Object.entries(bucket.groups).sort((a, b) => b[1] - a[1]);
+          const summaryParts = entries.map(([k, v]) => `${k}: ${v}`);
+          if (bucket.smallSample > 0) summaryParts.push(`Amostra pequena (<${ns.minGroupThreshold}): ${bucket.smallSample}`);
+          if (bucket.notInformed > 0) summaryParts.push(`Não informado: ${bucket.notInformed}`);
+          const line =
+            summaryParts.length > 0
+              ? `${summaryParts.join(' · ')}  (Total distinto: ${bucket.totalDistinct})`
+              : `Sem registos para este recorte (Total distinto: ${bucket.totalDistinct})`;
+          doc.fillColor('#0B2545').fontSize(8.5).font('Helvetica-Bold').text(label, 44, y);
+          y += 12;
+          doc.fillColor('#334155').fontSize(8).font('Helvetica').text(line, 52, y, { width: doc.page.width - 96 });
+          y += Math.max(15, doc.heightOfString(line, { width: doc.page.width - 96 }) + 6);
+        };
+
+        renderBucketBlock('Novos turistas no período', ns.newTourists);
+
+        if (ns.byProvince.length > 0) {
+          y += 4;
+          doc.fillColor('#EA580C').fontSize(9.5).font('Helvetica-Bold').text('Por província visitada (reservas completed)', 44, y);
+          y += 14;
+          for (const item of ns.byProvince) {
+            renderBucketBlock(item.key, item.bucket);
+          }
+        }
+        if (ns.byCategory.length > 0) {
+          y += 4;
+          doc.fillColor('#EA580C').fontSize(9.5).font('Helvetica-Bold').text('Por categoria (reservas completed)', 44, y);
+          y += 14;
+          for (const item of ns.byCategory) {
+            renderBucketBlock(item.key, item.bucket);
+          }
+        }
+      }
+
+      // Transparent footer (updated to reflect searchLogs & statsMonthly persistence)
       doc
         .fillColor('#64748B')
         .fontSize(7.5)
         .font('Helvetica')
         .text(
-          'Documento gerado exclusivamente a partir de registos reais no Firestore do NHIMY TURISMO. Pesquisas de turistas ainda sem histórico persistido aparecem como não disponíveis (zero estimativas).',
+          'Documento gerado exclusivamente a partir de registos reais no Firestore do NHIMY TURISMO (searchLogs, statsMonthly, reservas completed e fechos mensais). Grupos de nacionalidade com menos de 3 turistas são agregados em amostra pequena.',
           44,
           doc.page.height - 46,
           { width: doc.page.width - 88, align: 'center' }
@@ -1406,9 +1733,7 @@ app.get('/api/auth/session', (req, res) => {
             ? 'Nível 2 (Gestor Operacional)'
             : 'Nível 3 (Operador de Campo)';
       const twoFactorNoticePt =
-        levelNum <= 2
-          ? 'Por segurança, contas de Nível 1 e Nível 2 exigem ativação obrigatória do Segundo Fator (2FA) no primeiro acesso.'
-          : 'Após iniciar sessão com o teu e-mail verificado, terás acesso às operações de Nível 3.';
+        'Após iniciar sessão com o teu e-mail verificado, terás acesso imediato ao Painel Administrativo conforme o teu nível.';
 
       const safeNameHtml = escapeHtml(recipientName);
       const safeEmailHtml = escapeHtml(recipientEmail);
@@ -1694,6 +2019,11 @@ app.get('/api/auth/session', (req, res) => {
         `- Alertas SOS abertos / total: ${reportData.kpis.openSosAlerts} / ${reportData.kpis.totalSosAlerts}`,
         `- Denúncias abertas / total: ${reportData.kpis.openModerationReports} / ${reportData.kpis.totalModerationReports}`,
         `- Selos a expirar (<=30d): ${reportData.kpis.expiringBadges30d}`,
+        ...(reportData.statsSummary
+          ? [
+              `- Faturação declarada (${reportData.statsPeriodKey || 'mês'}): ${formatAoaPdf(reportData.statsSummary.closingDeclaredRevenueAoaTotal)} (autodeclarada / não auditada)`,
+            ]
+          : []),
         '',
         'Equipa NHIMY TURISMO · Angola',
       ].join('\n');
@@ -1714,6 +2044,11 @@ app.get('/api/auth/session', (req, res) => {
               <div><strong>SOS abertos / total:</strong> ${reportData.kpis.openSosAlerts} / ${reportData.kpis.totalSosAlerts}</div>
               <div><strong>Denúncias abertas / total:</strong> ${reportData.kpis.openModerationReports} / ${reportData.kpis.totalModerationReports}</div>
               <div><strong>Selos a expirar (&le;30d):</strong> ${reportData.kpis.expiringBadges30d}</div>
+              ${
+                reportData.statsSummary
+                  ? `<div><strong>Faturação declarada (${escapeHtml(reportData.statsPeriodKey || 'mês')}):</strong> ${escapeHtml(formatAoaPdf(reportData.statsSummary.closingDeclaredRevenueAoaTotal))}</div>`
+                  : ''
+              }
             </div>
             <p style="margin:14px 0 0;font-size:11.5px;color:#64748b;">
               Todos os valores provêm exclusivamente do Firestore do NHIMY TURISMO (sem estimativas).

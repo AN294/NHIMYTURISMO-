@@ -5,7 +5,7 @@ import { useTouristAuth } from '../../contexts/TouristAuthContext';
 import { useGps } from '../../contexts/GpsContext';
 import { db } from '../../lib/firebase';
 import { ANGOLA_PROVINCES } from '../../data/angolaData';
-import { Language, SosAlertDoc } from '../../types';
+import { Language, SosAlertDoc, TouristNationalitySlug, TouristTravelCompanion, TouristTravelerTypeSlug } from '../../types';
 import { TouristLoginView } from './TouristLoginView';
 import { TouristJourneyWizard } from './TouristJourneyWizard';
 import { GpsPermissionBar } from '../../components/gps/GpsPermissionBar';
@@ -14,7 +14,19 @@ import { PWAInstallButton } from '../../components/gps/PWAInstallButton';
 import { ChatConversationWorkspace } from '../../components/chat/ChatConversationWorkspace';
 import { CriteriaReviewComposer } from '../../components/reviews/CriteriaReviewComposer';
 import { AutoTranslatedText } from '../../components/common/AutoTranslatedText';
+import { TouristProfileIncompleteBanner } from '../../components/tourist/TouristProfileIncompleteBanner';
+import { TouristProfileCompletionForm } from '../../components/tourist/TouristProfileCompletionForm';
+import { DeleteAccountModal } from '../../components/tourist/DeleteAccountModal';
 import { compressAvatarImage, getMissingTouristProfileFields } from '../../lib/chatService';
+import {
+  getNationalityLabel,
+  getNightsStayedLabel,
+  inferNationalitySuggestionFromCountry,
+  resolveLegacyCountryFromNationality,
+  TOURIST_NATIONALITY_OPTIONS,
+  TRAVEL_COMPANION_OPTIONS,
+  TRAVELER_TYPE_OPTIONS,
+} from '../../lib/touristProfile';
 import {
   AlertTriangle,
   Bookmark,
@@ -26,7 +38,6 @@ import {
   FileText,
   Heart,
   KeyRound,
-  Lock,
   LogOut,
   MapPin,
   MessageSquare,
@@ -77,6 +88,7 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
     cancelPendingBooking,
     attachReceiptToBooking,
     changeOwnPassword,
+    anonymizeAndDeleteOwnAccount,
   } = useTouristAuth();
 
   const {
@@ -90,6 +102,8 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
   const [activeTab, setActiveTab] = useState<TouristTab>('profile');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [mySosAlerts, setMySosAlerts] = useState<SosAlertDoc[]>([]);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [statsConsentSaving, setStatsConsentSaving] = useState(false);
 
   useEffect(() => {
     if (!authUser || !authUser.emailVerified) {
@@ -112,10 +126,28 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
   // Profile form drafts (synced when entering or toggling)
   const [fullNameDraft, setFullNameDraft] = useState(touristProfile?.fullName || '');
   const [photoUrlDraft, setPhotoUrlDraft] = useState(touristProfile?.photoUrl || '');
-  const [countryDraft, setCountryDraft] = useState(touristProfile?.country || 'Angola');
+  const [nationalityDraft, setNationalityDraft] = useState<TouristNationalitySlug | ''>(
+    touristProfile?.nationality || ''
+  );
+  const [nationalityOtherDraft, setNationalityOtherDraft] = useState(
+    touristProfile?.nationalityOther || ''
+  );
+  const [originProvinceDraft, setOriginProvinceDraft] = useState(
+    touristProfile?.originProvince || ''
+  );
+  const [originCountryDraft, setOriginCountryDraft] = useState(
+    touristProfile?.originCountry || ''
+  );
+  const [travelerTypeDraft, setTravelerTypeDraft] = useState<TouristTravelerTypeSlug[]>(
+    touristProfile?.travelerType || []
+  );
+  const [travelCompanionDraft, setTravelCompanionDraft] = useState<TouristTravelCompanion | ''>(
+    touristProfile?.travelCompanion || ''
+  );
   const [langDraft, setLangDraft] = useState<Language>(
     touristProfile?.preferredLanguage || 'pt'
   );
+  const [profileFormError, setProfileFormError] = useState<string | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
 
   // Receipt attachment drafts per booking
@@ -155,9 +187,32 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
   const syncProfileDrafts = () => {
     setFullNameDraft(touristProfile.fullName);
     setPhotoUrlDraft(touristProfile.photoUrl);
-    setCountryDraft(touristProfile.country);
     setLangDraft(touristProfile.preferredLanguage);
+    setProfileFormError(null);
+    if (touristProfile.nationality) {
+      setNationalityDraft(touristProfile.nationality);
+      setNationalityOtherDraft(touristProfile.nationalityOther || '');
+      setOriginProvinceDraft(touristProfile.originProvince || '');
+      setOriginCountryDraft(touristProfile.originCountry || '');
+    } else {
+      const inferred = inferNationalitySuggestionFromCountry(touristProfile.country);
+      setNationalityDraft(inferred.nationality);
+      setNationalityOtherDraft(inferred.nationalityOther);
+      setOriginProvinceDraft('');
+      setOriginCountryDraft(
+        inferred.nationality && inferred.nationality !== 'angola'
+          ? resolveLegacyCountryFromNationality(inferred.nationality, inferred.nationalityOther)
+          : ''
+      );
+    }
+    setTravelerTypeDraft(touristProfile.travelerType || []);
+    setTravelCompanionDraft(touristProfile.travelCompanion || '');
   };
+
+  const missingProfileFields = getMissingTouristProfileFields(touristProfile);
+  const displayNationality = touristProfile.nationality
+    ? getNationalityLabel(touristProfile.nationality, language, touristProfile.nationalityOther)
+    : touristProfile.country;
 
   const navItems: {
     id: TouristTab;
@@ -176,10 +231,10 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pt-20 pb-16">
       {/* Top Bar */}
-      <div className="bg-[#0B2545] text-white border-b border-white/10">
+      <div className="bg-gradient-to-b from-[#0B2545] to-[#0E2E54] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 border border-white/15 overflow-hidden flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-white/[0.08] border border-white/15 overflow-hidden flex items-center justify-center shrink-0">
               {touristProfile.photoUrl ? (
                 <img
                   src={touristProfile.photoUrl}
@@ -191,26 +246,29 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                 <User className="w-6 h-6 text-[#EA580C]" />
               )}
             </div>
-            <div>
-              <span className="text-xs font-bold text-orange-300 block">
+            <div className="min-w-0">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-orange-300 block">
                 {t.touristArea.areaBadge}
               </span>
-              <h1 className="text-xl sm:text-2xl font-black leading-tight">
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-[-0.02em] leading-tight truncate">
                 {touristProfile.fullName}
               </h1>
-              <p className="text-xs text-slate-300">
-                {touristProfile.country} · {touristProfile.preferredLanguage.toUpperCase()} ·{' '}
-                <span className="tabular-nums">{touristProfile.visitsCount}</span>{' '}
-                {t.touristArea.visitsCountLabel}
+              <p className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                <span>{displayNationality}</span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="font-mono text-[11px]">{touristProfile.preferredLanguage.toUpperCase()}</span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">{touristProfile.visitsCount}</span>{' '}
+                <span>{t.touristArea.visitsCountLabel}</span>
               </p>
             </div>
           </div>
 
           <button
             onClick={logout}
-            className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white text-xs font-semibold border border-white/15 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             <span>{t.entityPanel.logoutBtn}</span>
           </button>
         </div>
@@ -218,7 +276,7 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
 
       {/* Main Content Layout */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-2.5 lg:sticky lg:top-24 overflow-x-auto">
+        <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-xs p-2.5 lg:sticky lg:top-24 overflow-x-auto">
           <nav className="flex lg:flex-col gap-1 min-w-max lg:min-w-0">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -250,6 +308,16 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
         </aside>
 
         <div className="lg:col-span-9 space-y-6">
+          {missingProfileFields.length > 0 && (
+            <TouristProfileIncompleteBanner
+              missingFields={missingProfileFields}
+              onCompleteClick={() => {
+                syncProfileDrafts();
+                setActiveTab('profile');
+              }}
+            />
+          )}
+
           {savedNotice && (
             <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -284,7 +352,7 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                       {touristProfile.photoUrl
                         ? t.ext.touristArea.photoPresentShort
                         : t.ext.touristArea.photoMissingShort}{' '}
-                      · 3. {touristProfile.country} · 4.{' '}
+                      · 3. {displayNationality} · 4.{' '}
                       {touristProfile.preferredLanguage.toUpperCase()} · 5.{' '}
                       <span className="tabular-nums">{touristProfile.visitsCount}</span>{' '}
                       {t.touristArea.visitsCountLabel}
@@ -341,7 +409,7 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                         ? t.gps.manualZoneLabel
                         : touristLocation.label}
                     </span>
-                    <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-blue-200">
+                    <span className="font-mono tabular-nums text-[11px] bg-white px-2.5 py-0.5 rounded-md border border-blue-200/80 text-[#0B2545]">
                       {touristLocation.latitude.toFixed(5)}, {touristLocation.longitude.toFixed(5)}
                     </span>
                   </div>
@@ -427,16 +495,49 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await updateTouristProfile({
-                    fullName: fullNameDraft.trim() || touristProfile.fullName,
-                    photoUrl: photoUrlDraft.trim(),
-                    country: countryDraft.trim() || touristProfile.country,
-                    preferredLanguage: langDraft,
-                  });
-                  notifySaved();
+                  setProfileFormError(null);
+                  if (!nationalityDraft) {
+                    setProfileFormError(translateError('NATIONALITY_REQUIRED'));
+                    return;
+                  }
+                  if (nationalityDraft === 'outro' && nationalityOtherDraft.trim().length < 2) {
+                    setProfileFormError(translateError('NATIONALITY_OTHER_REQUIRED'));
+                    return;
+                  }
+                  try {
+                    const resolvedOriginCountry =
+                      nationalityDraft === 'angola'
+                        ? ''
+                        : originCountryDraft.trim() ||
+                          resolveLegacyCountryFromNationality(
+                            nationalityDraft,
+                            nationalityOtherDraft
+                          );
+                    await updateTouristProfile({
+                      fullName: fullNameDraft.trim() || touristProfile.fullName,
+                      photoUrl: photoUrlDraft.trim(),
+                      nationality: nationalityDraft,
+                      nationalityOther:
+                        nationalityDraft === 'outro' ? nationalityOtherDraft.trim() : '',
+                      originProvince: nationalityDraft === 'angola' ? originProvinceDraft : '',
+                      originCountry: resolvedOriginCountry,
+                      travelerType: travelerTypeDraft,
+                      travelCompanion: travelCompanionDraft,
+                      preferredLanguage: langDraft,
+                    });
+                    notifySaved();
+                  } catch (err) {
+                    setProfileFormError(translateError(err));
+                  }
                 }}
                 className="bg-white rounded-2xl p-6 border border-slate-200 space-y-4 text-xs"
               >
+                {profileFormError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-semibold">
+                    {profileFormError}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1.5">
@@ -454,18 +555,110 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1.5">
-                      {t.touristArea.countryLabel}
+                      {language === 'en'
+                        ? 'Nationality'
+                        : language === 'fr'
+                          ? 'Nationalité'
+                          : 'Nacionalidade'}{' '}
+                      *
                     </label>
-                    <input
-                      type="text"
+                    <select
                       required
-                      minLength={2}
-                      maxLength={80}
-                      value={countryDraft || touristProfile.country}
-                      onChange={(e) => setCountryDraft(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200"
-                    />
+                      value={nationalityDraft}
+                      onChange={(e) => {
+                        const next = e.target.value as TouristNationalitySlug | '';
+                        setNationalityDraft(next);
+                        if (next === 'angola') {
+                          setOriginCountryDraft('');
+                        } else if (next && next !== 'outro') {
+                          setOriginProvinceDraft('');
+                          setOriginCountryDraft(resolveLegacyCountryFromNationality(next, ''));
+                        } else {
+                          setOriginProvinceDraft('');
+                        }
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="">
+                        {language === 'en'
+                          ? 'Select nationality...'
+                          : language === 'fr'
+                            ? 'Choisir la nationalité...'
+                            : 'Selecionar nacionalidade...'}
+                      </option>
+                      {TOURIST_NATIONALITY_OPTIONS.map((opt) => (
+                        <option key={opt.slug} value={opt.slug}>
+                          {opt[language]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
+
+                  {nationalityDraft === 'outro' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">
+                        {language === 'en'
+                          ? 'Specify your country of nationality'
+                          : language === 'fr'
+                            ? 'Précisez votre pays de nationalité'
+                            : 'País da nacionalidade'}{' '}
+                        *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={80}
+                        value={nationalityOtherDraft}
+                        onChange={(e) => setNationalityOtherDraft(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200"
+                      />
+                    </div>
+                  )}
+
+                  {nationalityDraft === 'angola' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">
+                        {language === 'en'
+                          ? 'Province of origin (optional)'
+                          : language === 'fr'
+                            ? 'Province d’origine (optionnel)'
+                            : 'Província de origem (opcional)'}
+                      </label>
+                      <select
+                        value={originProvinceDraft}
+                        onChange={(e) => setOriginProvinceDraft(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white"
+                      >
+                        <option value="">—</option>
+                        {ANGOLA_PROVINCES.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {nationalityDraft && nationalityDraft !== 'angola' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1.5">
+                        {language === 'en'
+                          ? 'Country of origin (optional)'
+                          : language === 'fr'
+                            ? 'Pays d’origine (optionnel)'
+                            : 'País de origem (opcional)'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={originCountryDraft}
+                        onChange={(e) => setOriginCountryDraft(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block font-bold text-slate-700 mb-1.5">
                       {t.touristArea.preferredLangLabel}
@@ -480,9 +673,69 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                       <option value="fr">Français</option>
                     </select>
                   </div>
-                  <div className="space-y-2">
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1.5">
+                      {language === 'en'
+                        ? 'Who do you travel with? (optional)'
+                        : language === 'fr'
+                          ? 'Avec qui voyagez-vous ? (optionnel)'
+                          : 'Com quem viajas? (opcional)'}
+                    </label>
+                    <select
+                      value={travelCompanionDraft}
+                      onChange={(e) =>
+                        setTravelCompanionDraft(e.target.value as TouristTravelCompanion | '')
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white"
+                    >
+                      <option value="">—</option>
+                      {TRAVEL_COMPANION_OPTIONS.map((opt) => (
+                        <option key={opt.slug} value={opt.slug}>
+                          {opt[language]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2 sm:col-span-2">
                     <label className="block font-bold text-slate-700">
-                      {t.touristArea.photoUrlLabel}
+                      {language === 'en'
+                        ? 'Travel type (optional)'
+                        : language === 'fr'
+                          ? 'Type de tourisme (optionnel)'
+                          : 'Tipo de turismo (opcional)'}
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {TRAVELER_TYPE_OPTIONS.map((opt) => {
+                        const active = travelerTypeDraft.includes(opt.slug);
+                        return (
+                          <button
+                            key={opt.slug}
+                            type="button"
+                            onClick={() =>
+                              setTravelerTypeDraft((prev) =>
+                                prev.includes(opt.slug)
+                                  ? prev.filter((item) => item !== opt.slug)
+                                  : [...prev, opt.slug]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-xl font-bold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#0B2545] text-white border-[#0B2545]'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt[language]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 sm:col-span-2">
+                    <label className="block font-bold text-slate-700">
+                      {t.touristArea.photoUrlLabel} *
                     </label>
                     <div className="flex flex-wrap items-center gap-2.5">
                       {photoUrlDraft && (
@@ -702,52 +955,40 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                 {t.touristArea.conversationsPhase9Notice}
               </div>
 
-              {(() => {
-                const missing = getMissingTouristProfileFields(touristProfile);
-                if (missing.length > 0) {
-                  const labels: Record<string, string> = {
-                    fullName: t.chat.missingFieldName,
-                    photoUrl: t.chat.missingFieldPhoto,
-                    country: t.chat.missingFieldCountry,
-                    preferredLanguage: t.chat.missingFieldLang,
-                  };
-                  return (
-                    <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 space-y-3 text-xs">
-                      <div className="flex items-start gap-2.5">
-                        <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                        <div>
-                          <h3 className="text-sm font-extrabold text-[#0B2545]">
-                            {t.chat.completeProfileGateTitle}
-                          </h3>
-                          <p className="text-slate-700 mt-1">{t.chat.completeProfileGateDesc}</p>
-                          <p className="font-bold text-[#EA580C] mt-1.5">
-                            {t.chat.missingFieldsPrefix}{' '}
-                            {missing.map((m) => labels[m]).join(', ')}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          syncProfileDrafts();
-                          setActiveTab('profile');
-                        }}
-                        className="px-4 py-2.5 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white font-bold cursor-pointer"
-                      >
-                        {t.touristArea.tabProfile}
-                      </button>
-                    </div>
-                  );
-                }
-                return (
-                  <ChatConversationWorkspace
-                    role="tourist"
-                    conversations={conversations}
-                    currentUid={touristProfile.uid}
-                    readingLang={touristProfile.preferredLanguage || language}
-                  />
-                );
-              })()}
+              {missingProfileFields.length > 0 ? (
+                <div className="space-y-4">
+                  <div className="p-5 sm:p-6 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3 text-xs">
+                    <TouristProfileCompletionForm
+                      missingFields={missingProfileFields}
+                      contextHint="chat"
+                      onCompleted={() => notifySaved()}
+                    />
+                  </div>
+                  {conversations.length > 0 && (
+                    <ChatConversationWorkspace
+                      role="tourist"
+                      conversations={conversations}
+                      currentUid={touristProfile.uid}
+                      readingLang={touristProfile.preferredLanguage || language}
+                      readOnly
+                      readOnlyNotice={
+                        language === 'en'
+                          ? 'Read-only history: complete the required profile fields above to send new messages.'
+                          : language === 'fr'
+                            ? 'Historique en lecture seule : complétez les champs obligatoires ci-dessus pour envoyer de nouveaux messages.'
+                            : 'Histórico em modo de leitura: completa os campos obrigatórios acima para enviar novas mensagens.'
+                      }
+                    />
+                  )}
+                </div>
+              ) : (
+                <ChatConversationWorkspace
+                  role="tourist"
+                  conversations={conversations}
+                  currentUid={touristProfile.uid}
+                  readingLang={touristProfile.preferredLanguage || language}
+                />
+              )}
             </div>
           )}
 
@@ -894,12 +1135,30 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                   {reviews.map((rev) => (
                     <div
                       key={rev.id}
-                      className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1"
+                      className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1.5"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong className="text-[#0B2545]">{rev.entityName}</strong>
                         <span className="font-bold text-amber-600 tabular-nums">{rev.rating}/5</span>
                       </div>
+                      {(rev.nightsStayed || typeof rev.placeActuallyExisted === 'boolean') && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {rev.nightsStayed && (
+                            <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-700">
+                              {getNightsStayedLabel(rev.nightsStayed, language)}
+                            </span>
+                          )}
+                          {rev.placeActuallyExisted === false && (
+                            <span className="px-2 py-0.5 rounded bg-rose-100 border border-rose-200 font-bold text-rose-800">
+                              {language === 'en'
+                                ? 'Reported as non-existent (under review)'
+                                : language === 'fr'
+                                  ? 'Signalé comme inexistant (en vérification)'
+                                  : 'Assinalado como inexistente (em revisão)'}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <p className="text-slate-700 break-words">
                         <AutoTranslatedText text={rev.comment} showOriginalToggle />
                       </p>
@@ -1005,6 +1264,115 @@ export const TouristDashboardView: React.FC<TouristDashboardViewProps> = ({
                   {t.entityPanel.updatePasswordBtn}
                 </button>
               </form>
+
+              {/* Privacy: Optional & revocable statistical consent */}
+              <div className="pt-5 border-t border-slate-200 space-y-3 max-w-xl text-xs">
+                <h3 className="text-sm font-extrabold text-[#0B2545]">
+                  {language === 'en'
+                    ? 'Privacy & statistical consent'
+                    : language === 'fr'
+                      ? 'Confidentialité et consentement statistique'
+                      : 'Privacidade e consentimento estatístico'}
+                </h3>
+                <label className="flex items-start gap-3 p-4 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={statsConsentSaving}
+                    checked={Boolean(touristProfile?.statsConsent)}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      setStatsConsentSaving(true);
+                      try {
+                        await updateTouristProfile({
+                          statsConsent: next,
+                          statsConsentUpdatedAtMs: Date.now(),
+                        });
+                        setSavedNotice(
+                          language === 'en'
+                            ? 'Statistical consent updated.'
+                            : language === 'fr'
+                              ? 'Consentement statistique mis à jour.'
+                              : 'Consentimento estatístico atualizado.'
+                        );
+                        setTimeout(() => setSavedNotice(null), 3000);
+                      } catch (err) {
+                        setPasswordStatus({ type: 'err', msg: translateError(err) });
+                      } finally {
+                        setStatsConsentSaving(false);
+                      }
+                    }}
+                    className="mt-0.5"
+                  />
+                  <div className="space-y-1">
+                    <span className="font-bold text-[#0B2545] block">
+                      {language === 'en'
+                        ? 'Allow anonymous aggregate tourism statistics (optional)'
+                        : language === 'fr'
+                          ? 'Autoriser les statistiques touristiques anonymes agrégées (optionnel)'
+                          : 'Permitir uso em estatísticas agregadas e anónimas (opcional)'}
+                    </span>
+                    <span className="text-slate-600 leading-relaxed block">
+                      {language === 'en'
+                        ? 'Separate from your account terms. You can enable or revoke this anytime without affecting access to your account.'
+                        : language === 'fr'
+                          ? 'Distinct des conditions générales du compte. Vous pouvez l’activer ou le retirer à tout moment sans bloquer votre compte.'
+                          : 'Consentimento separado dos termos gerais. Podes ativar ou revogar a qualquer momento sem qualquer impacto no acesso à tua conta.'}
+                    </span>
+                  </div>
+                </label>
+              </div>
+
+              {/* Danger zone: Self-service account anonymization & deletion */}
+              <div className="pt-5 border-t border-rose-200 space-y-3 max-w-xl text-xs">
+                <h3 className="text-sm font-extrabold text-rose-800 flex items-center gap-1.5">
+                  <Trash2 className="w-4 h-4" />
+                  <span>
+                    {language === 'en'
+                      ? 'Delete my account'
+                      : language === 'fr'
+                        ? 'Supprimer mon compte'
+                        : 'Eliminar a minha conta'}
+                  </span>
+                </h3>
+                <p className="text-slate-600 leading-relaxed">
+                  {language === 'en'
+                    ? 'Permanently erase or anonymize your personal data (name, photo, email, GPS, favorites) after recent reauthentication. Published reviews stay visible as "Verified traveler", and entity monthly closings are preserved without personal identity.'
+                    : language === 'fr'
+                      ? 'Supprimez ou anonymisez définitivement vos données personnelles (nom, photo, e-mail, GPS, favoris) après réauthentification récente. Les avis publiés restent affichés comme « Voyageur vérifié » et les clôtures mensuelles des établissements sont conservées sans identité personnelle.'
+                      : 'Apaga ou anonimiza permanentemente os teus dados pessoais (nome, foto, e-mail, GPS, favoritos) mediante reautenticação recente. As avaliações publicadas ficam como "Turista verificado" e os fechos mensais das entidades são preservados sem ligação à tua pessoa.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDeleteModalOpen(true)}
+                  className="px-4 py-2.5 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>
+                    {language === 'en'
+                      ? 'Delete my account'
+                      : language === 'fr'
+                        ? 'Supprimer mon compte'
+                        : 'Eliminar a minha conta'}
+                  </span>
+                </button>
+              </div>
+
+              <DeleteAccountModal
+                isOpen={deleteModalOpen}
+                onClose={() => setDeleteModalOpen(false)}
+                language={language}
+                usesPasswordAuth={(authUser.providerData || []).some(
+                  (p) => p.providerId === 'password'
+                )}
+                usesGoogleAuth={(authUser.providerData || []).some(
+                  (p) => p.providerId === 'google.com'
+                )}
+                userEmail={authUser.email || ''}
+                onConfirmDelete={async ({ password }) => {
+                  await anonymizeAndDeleteOwnAccount({ password });
+                  onBackToHome();
+                }}
+              />
             </div>
           )}
         </div>

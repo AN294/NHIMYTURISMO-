@@ -12,6 +12,7 @@ import {
   SLOW_REPLY_THRESHOLD_MS,
 } from '../../lib/chatService';
 import { sanitizeAttachmentDataUrl } from '../../lib/urlSafety';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
 import {
   DirectConversationDoc,
   DirectMessageDoc,
@@ -44,6 +45,8 @@ interface ChatConversationWorkspaceProps {
   onSelectConversation?: (convId: string) => void;
   preselectedConversation?: DirectConversationDoc | null;
   compact?: boolean;
+  readOnly?: boolean;
+  readOnlyNotice?: string;
 }
 
 const formatClock = (ms: number): string => {
@@ -63,6 +66,8 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
   onSelectConversation,
   preselectedConversation,
   compact = false,
+  readOnly = false,
+  readOnlyNotice,
 }) => {
   const { t } = useTranslation();
   const translateError = useTranslateError();
@@ -164,9 +169,9 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
 
   // Mark unseen incoming messages as seen
   useEffect(() => {
-    if (!activeConv || messages.length === 0) return;
+    if (readOnly || !activeConv || messages.length === 0) return;
     void markConversationSeen(activeConv, messages, role);
-  }, [activeConv, messages, role]);
+  }, [activeConv, messages, role, readOnly]);
 
   // Scroll to newest message when messages change
   useEffect(() => {
@@ -200,7 +205,7 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeConv || sending) return;
+    if (readOnly || !activeConv || sending) return;
     if (!draftText.trim() && !pendingAttachment) return;
 
     setSending(true);
@@ -259,7 +264,10 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
             conv.awaitingEntityReplySinceMs > 0 &&
             nowMs - conv.awaitingEntityReplySinceMs >= SLOW_REPLY_THRESHOLD_MS;
 
-          const title = role === 'tourist' ? conv.entityName : conv.touristName;
+          const title =
+            role === 'tourist'
+              ? conv.entityName
+              : formatAnonymizedName(conv.touristName, readingLang);
           const avatarUrl = role === 'tourist' ? conv.entityPhotoUrl : conv.touristPhotoUrl;
           const subtitle =
             role === 'tourist'
@@ -378,7 +386,11 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
                           ? activeConv.entityPhotoUrl
                           : activeConv.touristPhotoUrl
                       }
-                      alt={role === 'tourist' ? activeConv.entityName : activeConv.touristName}
+                      alt={
+                        role === 'tourist'
+                          ? activeConv.entityName
+                          : formatAnonymizedName(activeConv.touristName, readingLang)
+                      }
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -389,7 +401,9 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
 
                 <div className="min-w-0">
                   <h3 className="text-sm font-extrabold text-[#0B2545] truncate">
-                    {role === 'tourist' ? activeConv.entityName : activeConv.touristName}
+                    {role === 'tourist'
+                      ? activeConv.entityName
+                      : formatAnonymizedName(activeConv.touristName, readingLang)}
                   </h3>
                   {role === 'entity' ? (
                     // Strictly the 5 allowed tourist fields ONLY
@@ -603,6 +617,15 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
             </div>
 
             {/* Composer */}
+            {readOnly ? (
+              <div className="p-3.5 sm:p-4 border-t border-amber-200 bg-amber-50/80 text-xs text-amber-950 flex items-center gap-2 font-medium">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {readOnlyNotice ||
+                    'Modo de leitura: completa os campos obrigatórios do perfil acima para enviar novas mensagens.'}
+                </span>
+              </div>
+            ) : (
             <form
               onSubmit={handleSend}
               className="p-3 sm:p-4 border-t border-slate-200 bg-white space-y-2.5"
@@ -689,6 +712,7 @@ export const ChatConversationWorkspace: React.FC<ChatConversationWorkspaceProps>
                 {role === 'tourist' && <span>{t.chat.attachLimitHint}</span>}
               </div>
             </form>
+            )}
           </>
         )}
       </div>

@@ -71,7 +71,11 @@ const LEGAL_COPY: Record<Language, LegalCopy> = {
       },
       {
         heading: '4. Consulta, correção e eliminação',
-        body: 'Pode atualizar os dados do seu perfil diretamente na Área do Turista ou no Painel das Entidades. Para solicitar a correção ou eliminação de dados pessoais, contacte a equipa de apoio através dos canais oficiais disponíveis no botão Apoio ao Viajante NHIMY.',
+        body: 'Pode atualizar os dados do seu perfil diretamente na Área do Turista ou no Painel das Entidades. Na Área do Turista (separador Conta), pode também anonimizar e eliminar a sua conta diretamente mediante reautenticação recente, preservando apenas registos legais e agregados anónimos.',
+      },
+      {
+        heading: '5. Tradução automática no chat',
+        body: 'Para facilitar a comunicação entre viajantes e entidades em idiomas diferentes (PT/EN/FR), o texto das mensagens do chat pode ser enviado a um serviço externo de tradução automática. Recomendamos que não partilhe dados sensíveis desnecessários (como palavras-passe, dados bancários completos ou documentos pessoais) no texto das mensagens.',
       },
     ],
     closeBtn: 'Fechar',
@@ -118,7 +122,11 @@ const LEGAL_COPY: Record<Language, LegalCopy> = {
       },
       {
         heading: '4. Access, correction, and deletion',
-        body: 'You can update your profile information in the Tourist Area or Entity Panel. To request correction or removal of personal data, reach out through the official NHIMY Traveler Support channel.',
+        body: 'You can update your profile information in the Tourist Area or Entity Panel. Inside the Tourist Area (Account tab), you can also anonymize and delete your own account after recent reauthentication, preserving only legally required and anonymous aggregate records.',
+      },
+      {
+        heading: '5. Automated chat translation',
+        body: 'To help travelers and operators communicate across languages (PT/EN/FR), chat message text may be processed by an external automated translation service. Please avoid sharing unnecessary sensitive data (such as passwords, full banking details, or identity documents) inside message text.',
       },
     ],
     closeBtn: 'Close',
@@ -165,7 +173,11 @@ const LEGAL_COPY: Record<Language, LegalCopy> = {
       },
       {
         heading: '4. Accès, rectification et suppression',
-        body: 'Vous pouvez mettre à jour vos informations depuis l’Espace Voyageur ou le Panneau Établissement. Pour toute demande de rectification ou de suppression de données personnelles, contactez le support officiel Assistance Voyageur NHIMY.',
+        body: 'Vous pouvez mettre à jour vos informations depuis l’Espace Voyageur ou le Panneau Établissement. Dans l’Espace Voyageur (onglet Compte), vous pouvez aussi anonymiser et supprimer directement votre compte après une réauthentification récente, tout en conservant uniquement les registres légaux et agrégats anonymes.',
+      },
+      {
+        heading: '5. Traduction automatique dans le chat',
+        body: 'Pour faciliter les échanges entre voyageurs et établissements dans différentes langues (PT/EN/FR), le texte des messages peut être traité par un service externe de traduction automatique. Nous vous recommandons de ne pas partager de données sensibles inutiles (mots de passe, coordonnées bancaires complètes ou documents d’identité) dans vos messages.',
       },
     ],
     closeBtn: 'Fermer',

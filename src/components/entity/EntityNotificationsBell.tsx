@@ -156,6 +156,8 @@ export const EntityNotificationsBell: React.FC<EntityNotificationsBellProps> = (
         return <CalendarCheck className="w-4 h-4 shrink-0 text-[#EA580C]" />;
       case 'review_new':
         return <Star className="w-4 h-4 shrink-0 text-amber-500 fill-amber-400" />;
+      case 'guide_request':
+        return <Bell className="w-4 h-4 shrink-0 text-[#0B2545]" />;
       default:
         return <AlertTriangle className="w-4 h-4 shrink-0 text-slate-500" />;
     }

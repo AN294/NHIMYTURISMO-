@@ -16,6 +16,8 @@ import {
 import { useTouristAuth } from '../../contexts/TouristAuthContext';
 import { useTranslation } from '../../i18n';
 import { translateAppError } from '../../i18n/extendedTranslations';
+import { getMissingTouristProfileFields } from '../../lib/chatService';
+import { TouristProfileCompletionForm } from '../tourist/TouristProfileCompletionForm';
 import { BookingTargetPayload, ChatTargetEntity, PaymentMethodSlug } from '../../types';
 
 interface BookingNoticeModalProps {
@@ -125,6 +127,10 @@ export const BookingNoticeModal: React.FC<BookingNoticeModalProps> = ({
   if (!isOpen || !target) return null;
 
   const isVerifiedTourist = Boolean(authUser && authUser.emailVerified && touristProfile);
+  const missingProfileFields = isVerifiedTourist
+    ? getMissingTouristProfileFields(touristProfile)
+    : [];
+  const isProfileComplete = isVerifiedTourist && missingProfileFields.length === 0;
 
   const handleOpenChatWithEntity = () => {
     const entityId = target.entityId || target.entityName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -150,7 +156,10 @@ export const BookingNoticeModal: React.FC<BookingNoticeModalProps> = ({
       return;
     }
 
-    if (!isVerifiedTourist) {
+    if (!isVerifiedTourist || !isProfileComplete) {
+      if (isVerifiedTourist && !isProfileComplete) {
+        setErrorMsg(translateAppError('INCOMPLETE_TOURIST_PROFILE', t));
+      }
       return;
     }
 
@@ -273,6 +282,20 @@ export const BookingNoticeModal: React.FC<BookingNoticeModalProps> = ({
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+            >
+              {t.common.close}
+            </button>
+          </div>
+        ) : isVerifiedTourist && !isProfileComplete ? (
+          <div className="space-y-4">
+            <TouristProfileCompletionForm
+              missingFields={missingProfileFields}
+              contextHint="booking"
+            />
             <button
               type="button"
               onClick={onClose}

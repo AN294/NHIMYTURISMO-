@@ -186,6 +186,20 @@ export interface ExtendedTranslationBundle {
     geocodeQuotaExceeded: string;
     geocodeFailed: string;
     coordsOutsideAngola: string;
+    missingDoorPhoto: string;
+    gpsAdminConfirmationRequired: string;
+    rejectionReasonRequired: string;
+    invalidAngolaNif: string;
+    alvaraExpiredBadgeBlocked: string;
+    alvaraExemptionReasonRequired: string;
+    complianceDocInvalidType: string;
+    complianceDocTooLarge: string;
+    complianceDocUnauthorized: string;
+    complianceDocReadFailed: string;
+    nationalityRequired: string;
+    nationalityOtherRequired: string;
+    reviewExistenceRequired: string;
+    reviewNightsRequired: string;
     offlineIndexedDbUnavailable: string;
     offlineOpenError: string;
     offlineReadError: string;
@@ -1156,6 +1170,27 @@ export const extendedTranslations: Record<Language, ExtendedTranslationBundle> =
       geocodeQuotaExceeded: 'Quota de geocodificação atingida. Pode usar o pino manual no mapa.',
       geocodeFailed: 'Não foi possível converter este endereço em coordenadas.',
       coordsOutsideAngola: 'Coordenadas fora da cobertura válida de Angola.',
+      missingDoorPhoto:
+        'Fotografia real da porta obrigatória antes da publicação pública. Adicione a foto (URL ou upload) para concluir a publicação.',
+      gpsAdminConfirmationRequired:
+        'As coordenadas GPS foram guardadas como aguardando confirmação do Admin. A publicação pública só ocorre após confirmação do Admin.',
+      rejectionReasonRequired:
+        'Indica um motivo claro para a rejeição (mínimo 3 caracteres). Esse motivo será registado em auditoria e apresentado à entidade.',
+      invalidAngolaNif:
+        'NIF angolano inválido. Usa 10 dígitos para empresa (ex: 5417123456) ou 14 caracteres do BI para pessoa singular (ex: 001234567LA042).',
+      alvaraExpiredBadgeBlocked:
+        'Não é possível manter ou ativar o selo com o Alvará/SIGTUR expirado. Atualiza a validade ou marca dispensa justificada.',
+      alvaraExemptionReasonRequired:
+        'Para marcar o alvará como "Não aplicável", indica uma justificação clara (mínimo 3 caracteres) para registo em auditoria.',
+      complianceDocInvalidType: 'Formato de documento inválido. Usa PDF, JPG, PNG ou WebP.',
+      complianceDocTooLarge: 'O documento do alvará excede o limite de 10 MB.',
+      complianceDocUnauthorized:
+        'Sem permissão para aceder a este documento restrito. Apenas o proprietário da entidade ou Admin autorizado (Nível 1/2 com claims) pode abrir.',
+      complianceDocReadFailed: 'Não foi possível carregar o documento restrito do alvará.',
+      nationalityRequired: 'Seleciona a tua nacionalidade na lista controlada.',
+      nationalityOtherRequired: 'Indica o país da tua nacionalidade (mínimo 2 caracteres).',
+      reviewExistenceRequired: 'Indica se o local existia efetivamente (Sim ou Não).',
+      reviewNightsRequired: 'Indica quantas noites permaneceste.',
       offlineIndexedDbUnavailable: 'IndexedDB indisponível neste navegador.',
       offlineOpenError: 'Erro ao abrir armazenamento offline.',
       offlineReadError: 'Erro ao ler pacotes offline.',
@@ -2170,6 +2205,27 @@ export const extendedTranslations: Record<Language, ExtendedTranslationBundle> =
       geocodeQuotaExceeded: 'Geocoding quota reached. Use the manual map pin instead.',
       geocodeFailed: 'Could not convert this address into coordinates.',
       coordsOutsideAngola: 'Coordinates fall outside Angola’s valid coverage bounds.',
+      missingDoorPhoto:
+        'A real door photo is required before public listing. Add the entrance photo (URL or upload) to complete publication.',
+      gpsAdminConfirmationRequired:
+        'GPS coordinates are awaiting Admin confirmation. Public listing only happens once an Admin confirms the pin.',
+      rejectionReasonRequired:
+        'Provide a clear rejection reason (at least 3 characters). This reason is logged for audit and shown to the entity.',
+      invalidAngolaNif:
+        'Invalid Angolan NIF. Use 10 digits for companies (e.g. 5417123456) or 14-char national ID format for individuals (e.g. 001234567LA042).',
+      alvaraExpiredBadgeBlocked:
+        'Cannot activate or keep the verified badge while the license/SIGTUR is expired. Renew the date or apply a justified exemption.',
+      alvaraExemptionReasonRequired:
+        'To mark the license as "Not applicable", provide a clear justification (at least 3 characters) for the audit log.',
+      complianceDocInvalidType: 'Invalid document format. Use PDF, JPG, PNG, or WebP.',
+      complianceDocTooLarge: 'License document exceeds the 10 MB limit.',
+      complianceDocUnauthorized:
+        'Not authorized to access this restricted document. Only the entity owner or authorized Admin (L1/L2 with claims) can open it.',
+      complianceDocReadFailed: 'Could not load the restricted license document.',
+      nationalityRequired: 'Please select your nationality from the list.',
+      nationalityOtherRequired: 'Please enter your country of nationality (at least 2 characters).',
+      reviewExistenceRequired: 'Please confirm whether the place actually existed (Yes or No).',
+      reviewNightsRequired: 'Please select how many nights you stayed.',
       offlineIndexedDbUnavailable: 'IndexedDB is unavailable in this browser.',
       offlineOpenError: 'Failed to open offline storage.',
       offlineReadError: 'Failed to read offline map packs.',
@@ -3186,6 +3242,27 @@ export const extendedTranslations: Record<Language, ExtendedTranslationBundle> =
       geocodeQuotaExceeded: 'Quota de géocodage atteint. Utilisez le repère manuel sur la carte.',
       geocodeFailed: 'Impossible de convertir cette adresse en coordonnées.',
       coordsOutsideAngola: 'Coordonnées en dehors de la zone valide de l’Angola.',
+      missingDoorPhoto:
+        'Une photo réelle de la porte est obligatoire avant la publication publique. Ajoutez la photo d’entrée (URL ou envoi) pour publier.',
+      gpsAdminConfirmationRequired:
+        'Les coordonnées GPS sont enregistrées en attente de confirmation par l’Admin. La publication publique aura lieu après validation.',
+      rejectionReasonRequired:
+        'Indiquez un motif clair de rejet (minimum 3 caractères). Ce motif sera journalisé et affiché à l’entité.',
+      invalidAngolaNif:
+        'NIF angolais invalide. Utilisez 10 chiffres pour une entreprise ou 14 caractères (BI) pour une personne physique.',
+      alvaraExpiredBadgeBlocked:
+        'Impossible d’activer ou conserver le label avec une licence/SIGTUR expirée. Renouvelez la date ou enregistrez une dispense justifiée.',
+      alvaraExemptionReasonRequired:
+        'Pour marquer la licence comme « Non applicable », indiquez une justification (min. 3 caractères) pour le journal d’audit.',
+      complianceDocInvalidType: 'Format invalide. Utilisez PDF, JPG, PNG ou WebP.',
+      complianceDocTooLarge: 'Le document dépasse la limite de 10 Mo.',
+      complianceDocUnauthorized:
+        'Accès refusé à ce document restreint. Seul le propriétaire ou un Admin autorisé (Niveau 1/2 avec claims) peut l’ouvrir.',
+      complianceDocReadFailed: 'Impossible de charger le document restreint.',
+      nationalityRequired: 'Sélectionnez votre nationalité dans la liste.',
+      nationalityOtherRequired: 'Indiquez votre pays de nationalité (min. 2 caractères).',
+      reviewExistenceRequired: 'Indiquez si le lieu existait réellement (Oui ou Non).',
+      reviewNightsRequired: 'Indiquez le nombre de nuits passées.',
       offlineIndexedDbUnavailable: 'IndexedDB indisponible sur ce navigateur.',
       offlineOpenError: 'Erreur d’ouverture du stockage hors ligne.',
       offlineReadError: 'Erreur de lecture des packs hors ligne.',
@@ -4133,6 +4210,48 @@ export function translateAppError(
   }
   if (msg === 'COORDS_OUTSIDE_ANGOLA' || msg.includes('fora da cobertura válida de Angola')) {
     return bundle.errors.coordsOutsideAngola;
+  }
+  if (msg === 'MISSING_DOOR_PHOTO') {
+    return bundle.errors.missingDoorPhoto;
+  }
+  if (msg === 'GPS_ADMIN_CONFIRMATION_REQUIRED') {
+    return bundle.errors.gpsAdminConfirmationRequired;
+  }
+  if (msg === 'REJECTION_REASON_REQUIRED') {
+    return bundle.errors.rejectionReasonRequired;
+  }
+  if (msg === 'INVALID_ANGOLA_NIF') {
+    return bundle.errors.invalidAngolaNif;
+  }
+  if (msg === 'ALVARA_EXPIRED_BADGE_BLOCKED') {
+    return bundle.errors.alvaraExpiredBadgeBlocked;
+  }
+  if (msg === 'ALVARA_EXEMPTION_REASON_REQUIRED') {
+    return bundle.errors.alvaraExemptionReasonRequired;
+  }
+  if (msg === 'COMPLIANCE_DOC_INVALID_TYPE') {
+    return bundle.errors.complianceDocInvalidType;
+  }
+  if (msg === 'COMPLIANCE_DOC_TOO_LARGE') {
+    return bundle.errors.complianceDocTooLarge;
+  }
+  if (msg === 'COMPLIANCE_DOC_UNAUTHORIZED') {
+    return bundle.errors.complianceDocUnauthorized;
+  }
+  if (msg === 'COMPLIANCE_DOC_READ_FAILED' || msg === 'COMPLIANCE_DOC_INVALID_PATH') {
+    return bundle.errors.complianceDocReadFailed;
+  }
+  if (msg === 'NATIONALITY_REQUIRED') {
+    return bundle.errors.nationalityRequired;
+  }
+  if (msg === 'NATIONALITY_OTHER_REQUIRED') {
+    return bundle.errors.nationalityOtherRequired;
+  }
+  if (msg === 'REVIEW_EXISTENCE_REQUIRED') {
+    return bundle.errors.reviewExistenceRequired;
+  }
+  if (msg === 'REVIEW_NIGHTS_REQUIRED') {
+    return bundle.errors.reviewNightsRequired;
   }
   if (msg === 'GPS_UNSUPPORTED' || msg.includes('não suporta geolocalização GPS')) {
     return bundle.errors.gpsUnsupported;

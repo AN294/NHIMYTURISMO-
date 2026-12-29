@@ -23,6 +23,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   documentId,
@@ -34,17 +35,27 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
   sum,
   updateDoc,
+  where,
   writeBatch,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType, provisionEntityAuthAccount } from '../lib/firebase';
 import { isValidAngolaCoordinates } from '../lib/geocoding';
+import {
+  computeExpiredDocumentsReconciliationPreview,
+  getCapacityUnitForEntity,
+  isAlvaraExpired,
+  isValidAngolaNif,
+  isValidIsoDateOnly,
+  normalizeAngolaNif,
+} from '../lib/entityCompliance';
 import {
   AdminAuditLogDoc,
   AdminCreatedEntityHandoff,
@@ -55,6 +66,9 @@ import {
   BadgeProposalType,
   BadgeStatus,
   CategorySlug,
+  EntityInviteDoc,
+  EntityLifecycleStatus,
+  EntityMonthlyClosingDoc,
   EntityProfileDoc,
   GpsMarkingMethod,
   HealthSubcategory,
@@ -69,13 +83,16 @@ import {
   ScheduledReportDoc,
   ScheduledReportFrequency,
   ScheduledReportScope,
+  SearchLogDoc,
   SosAlertDoc,
   SosAlertStatus,
+  StatsMonthlyDoc,
   TouristProfileDoc,
   TransportServiceType,
   VerificationStage,
   VerifiedReviewDoc,
 } from '../types';
+import { saveStatsMonthlySnapshot } from '../lib/statsMonthly';
 import { buildInitialHealthEntityFields, extractHealthSyncFields } from '../lib/healthHelpers';
 import {
   buildInitialTransportEntityFields,
@@ -91,6 +108,18 @@ import {
   invalidatePartnersCache,
   invalidatePublicDirectoryCache,
 } from '../lib/cacheInvalidation';
+import {
+  computeEntityStatusMigrationPreview,
+  deriveEntityLifecycleStatus,
+  ENTITY_LIFECYCLE_STATES,
+} from '../lib/entityStateMachine';
+import {
+  buildEntityInviteUrl,
+  computeInviteExpiryMs,
+  ENTITY_INVITE_DEFAULT_TTL_HOURS,
+  generateInviteTokenHex,
+  sha256Hex,
+} from '../lib/inviteHelpers';
 
 const OWNER_BOOTSTRAP_EMAIL = 'anselmonhimy9@gmail.com';
 const TWO_FACTOR_SESSION_PREFIX = 'nhimy_admin_2fa_';
@@ -235,6 +264,7 @@ interface AdminAuthContextValue {
   loadMoreSosAlerts: () => Promise<void>;
   teamMembers: AdminMemberDoc[];
   teamInvites: AdminInviteDoc[];
+  entityInvites: EntityInviteDoc[];
   auditLogs: AdminAuditLogDoc[];
   auditLogsTotalCount: number | null;
   auditLogsHasMore: boolean;
@@ -256,6 +286,53 @@ interface AdminAuthContextValue {
   refreshLiveCounts: () => Promise<void>;
   // Level 1 & 2 Entity governance
   createEntityByAdmin: (payload: CreateAdminEntityPayload) => Promise<AdminCreatedEntityHandoff>;
+  createEntityWithInvite: (
+    payload: Omit<CreateAdminEntityPayload, 'initialPassword'> & { ttlHours?: number }
+  ) => Promise<{
+    entityId: string;
+    entityName: string;
+    category: CategorySlug;
+    primaryProvinceId: string;
+    email: string;
+    inviteUrl: string;
+    expiresAtMs: number;
+    tokenHash: string;
+  }>;
+  revokeEntityInvite: (tokenHash: string) => Promise<void>;
+  backfillEntityStatuses: () => Promise<{
+    updatedCount: number;
+    countsByState: Record<EntityLifecycleStatus, number>;
+  }>;
+  updateEntityComplianceByAdmin: (
+    entityId: string,
+    payload: {
+      nif?: string;
+      alvaraNumber?: string;
+      alvaraExpiresAt?: string;
+      alvaraNotApplicable?: boolean;
+      alvaraNotApplicableReason?: string;
+      staffCount?: number;
+      capacityValue?: number;
+    }
+  ) => Promise<void>;
+  reconcileExpiredDocuments: (entityIds?: string[]) => Promise<{
+    updatedCount: number;
+    updatedIds: string[];
+  }>;
+  fetchMonthlyClosingsByPeriod: (periodKey: string) => Promise<EntityMonthlyClosingDoc[]>;
+  correctEntityMonthlyClosing: (params: {
+    entityId: string;
+    periodKey: string;
+    correctedCompletedBookingsCount: number;
+    correctedServiceUnitsCount: number;
+    correctedRevenueAoa: number;
+    correctedStaffCount: number;
+    correctionReason: string;
+  }) => Promise<EntityMonthlyClosingDoc>;
+  fetchSearchCountsByProvince: () => Promise<Record<string, number>>;
+  fetchStatsMonthlySnapshot: (periodKey: string) => Promise<StatsMonthlyDoc | null>;
+  fetchAvailableStatsMonthlyPeriods: () => Promise<string[]>;
+  saveStatsMonthlyWithAudit: (snapshot: StatsMonthlyDoc) => Promise<void>;
   updateEntityByAdmin: (entityId: string, payload: UpdateAdminEntityPayload) => Promise<void>;
   deleteEntityByAdmin: (entityId: string) => Promise<void>;
   bulkUpdateEntities: (
@@ -460,6 +537,7 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
 
   const [teamMembers, setTeamMembers] = useState<AdminMemberDoc[]>([]);
   const [teamInvites, setTeamInvites] = useState<AdminInviteDoc[]>([]);
+  const [entityInvites, setEntityInvites] = useState<EntityInviteDoc[]>([]);
 
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogDoc[]>([]);
   const [auditLogsTotalCount, setAuditLogsTotalCount] = useState<number | null>(null);
@@ -472,16 +550,10 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
   const [partnerGroups, setPartnerGroups] = useState<PartnerGroupDoc[]>([]);
   const [partners, setPartners] = useState<PartnerDoc[]>([]);
 
-  const twoFactorRequired = Boolean(adminMember && !adminMember.isBlocked && adminMember.level <= 2);
+  // 2FA disabled platform-wide: active non-blocked admins are authorized by verified email + RBAC level
+  const twoFactorRequired = false;
   const twoFactorEnrolled = Boolean(twoFactorDoc?.enabled && twoFactorDoc.totpSecret);
-  const twoFactorVerified = Boolean(
-    adminMember &&
-      !adminMember.isBlocked &&
-      (adminMember.level > 2 ||
-        (twoFactorEnrolled &&
-          Number(twoFactorDoc?.verifiedUntilMs || 0) > Date.now() &&
-          twoFactorSessionOk))
-  );
+  const twoFactorVerified = Boolean(adminMember && !adminMember.isBlocked);
 
   const getFreshIdToken = async (): Promise<string> => {
     const user = auth.currentUser;
@@ -958,62 +1030,20 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       (error) => handleFirestoreError(error, OperationType.GET, `admins/${adminMember.uid}`)
     );
 
-    if (adminMember.isBlocked || adminMember.level > 2) {
-      setTwoFactorDoc(null);
-      setTwoFactorLoading(false);
-      return () => unsubSelf();
-    }
-
-    setTwoFactorLoading(true);
-    setTwoFactorSessionOkState(readTwoFactorSessionOk(adminMember.uid));
-
-    const unsub2fa = onSnapshot(
-      doc(db, 'adminTwoFactor', adminMember.uid),
-      (snap) => {
-        const docData = snap.exists() ? (snap.data() as AdminTwoFactorDoc) : null;
-        setTwoFactorDoc(docData);
-        setTwoFactorSessionOkState(readTwoFactorSessionOk(adminMember.uid));
-        setTwoFactorLoading(false);
-
-        const sessionValid =
-          Boolean(docData?.enabled && docData.totpSecret) &&
-          Number(docData?.verifiedUntilMs || 0) > Date.now() &&
-          readTwoFactorSessionOk(adminMember.uid);
-
-        if (!sessionValid && loggedChallengeForUidRef.current !== adminMember.uid) {
-          loggedChallengeForUidRef.current = adminMember.uid;
-          void writeAuditLog(
-            adminMember,
-            'TWO_FACTOR_CHALLENGE_REQUIRED',
-            'adminTwoFactor',
-            adminMember.uid,
-            docData?.enabled
-              ? `Verificação 2FA obrigatória exigida para ${adminMember.email} (Nível ${adminMember.level})`
-              : `Ativação inicial de 2FA obrigatória exigida para ${adminMember.email} (Nível ${adminMember.level})`
-          ).catch(() => {});
-        }
-      },
-      (error) => {
-        setTwoFactorLoading(false);
-        handleFirestoreError(error, OperationType.GET, `adminTwoFactor/${adminMember.uid}`);
-      }
-    );
-
-    return () => {
-      unsubSelf();
-      unsub2fa();
-    };
+    // 2FA disabled: no listener or challenge required for adminTwoFactor
+    setTwoFactorDoc(null);
+    setTwoFactorLoading(false);
+    return () => unsubSelf();
   }, [authReady, authUser, adminMember?.uid, adminMember?.level, adminMember?.isBlocked]);
 
-  // Real-time listeners for active NHIMY admin members (strictly gated on 2FA for Level 1 & 2)
+  // Real-time listeners for active NHIMY admin members
   useEffect(() => {
     if (
       !authReady ||
       !authUser ||
       !authUser.emailVerified ||
       !adminMember ||
-      adminMember.isBlocked ||
-      (adminMember.level <= 2 && !twoFactorVerified)
+      adminMember.isBlocked
     ) {
       setEntities([]);
       setEntitiesTotalCount(null);
@@ -1039,6 +1069,7 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       extraSosRef.current = [];
       setTeamMembers([]);
       setTeamInvites([]);
+      setEntityInvites([]);
       setAuditLogs([]);
       setAuditLogsTotalCount(null);
       setAuditLogsHasMore(false);
@@ -1114,7 +1145,23 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
 
     let unsubTeam = () => {};
     let unsubInvites = () => {};
+    let unsubEntityInvites = () => {};
     let unsubLogs = () => {};
+
+    if (adminMember.level <= 2) {
+      unsubEntityInvites = onSnapshot(
+        query(collection(db, 'entityInvites'), limit(150)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => ({ ...(d.data() as Omit<EntityInviteDoc, 'id'>), id: d.id }))
+            .sort((a, b) => (b.expiresAtMs || 0) - (a.expiresAtMs || 0));
+          setEntityInvites(list);
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'entityInvites')
+      );
+    } else {
+      setEntityInvites([]);
+    }
 
     // Level 1 EXCLUSIVE confidential listeners
     if (adminMember.level === 1) {
@@ -1236,6 +1283,7 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       unsubSos();
       unsubTeam();
       unsubInvites();
+      unsubEntityInvites();
       unsubLogs();
       unsubScheduledReports();
       unsubPartnerGroups();
@@ -1542,17 +1590,43 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
     'local',
   ]);
 
-  const syncPublicEntityRecord = async (entity: Partial<EntityProfileDoc> & { id: string }) => {
-    const isEligible =
-      entity.isActive !== false &&
-      entity.hasValidGps === true &&
-      isValidAngolaCoordinates(entity.latitude, entity.longitude);
+  const hasValidDoorPhoto = (url?: string | null): boolean => {
+    const trimmed = String(url || '').trim();
+    return trimmed.length >= 5 && /^(https?:\/\/|\/)/i.test(trimmed);
+  };
 
+  type PublicSyncStatus =
+    | 'synced'
+    | 'removed_inactive'
+    | 'blocked_invalid_gps'
+    | 'blocked_unconfirmed_gps'
+    | 'blocked_missing_photo';
+
+  const syncPublicEntityRecord = async (
+    entity: Partial<EntityProfileDoc> & { id: string }
+  ): Promise<PublicSyncStatus> => {
     const publicRef = doc(db, 'publicEntities', entity.id);
-    if (!isEligible) {
+
+    // Só remover da projeção pública quando o Admin desativa/suspende explicitamente
+    if (entity.isActive === false) {
       await deleteDoc(publicRef).catch(() => {});
       invalidatePublicDirectoryCache();
-      return;
+      return 'removed_inactive';
+    }
+
+    // Não apagar nem despublicar automaticamente registos já existentes em caso de pendência
+    const hasCoords =
+      entity.hasValidGps === true &&
+      isValidAngolaCoordinates(entity.latitude, entity.longitude);
+    if (!hasCoords) {
+      return 'blocked_invalid_gps';
+    }
+    if (entity.gpsConfirmedByAdmin !== true) {
+      return 'blocked_unconfirmed_gps';
+    }
+    const cleanDoorPhoto = String(entity.entrancePhotoUrl || '').trim().slice(0, 600);
+    if (!hasValidDoorPhoto(cleanDoorPhoto)) {
+      return 'blocked_missing_photo';
     }
 
     const filteredMethods = Array.isArray(entity.paymentMethods)
@@ -1574,9 +1648,9 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       latitude: Number(entity.latitude),
       longitude: Number(entity.longitude),
       hasValidGps: true,
-      gpsConfirmedByAdmin: Boolean(entity.gpsConfirmedByAdmin),
+      gpsConfirmedByAdmin: true,
       gpsMethod: entity.gpsMethod || 'presencial',
-      entrancePhotoUrl: String(entity.entrancePhotoUrl || '').slice(0, 600),
+      entrancePhotoUrl: cleanDoorPhoto,
       galleryPhotos: Array.isArray(entity.galleryPhotos) ? entity.galleryPhotos.slice(0, 10) : undefined,
       promoVideoUrl: entity.promoVideoUrl !== undefined ? String(entity.promoVideoUrl).slice(0, 600) : undefined,
       badgeStatus: entity.badgeStatus || 'pending',
@@ -1622,6 +1696,7 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       updatedAt: serverTimestamp(),
     });
     invalidatePublicDirectoryCache();
+    return 'synced';
   };
 
   const createEntityByAdmin = async (
@@ -1712,6 +1787,22 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
           : 'gps_verified'
         : 'pending_visit',
       verificationNote: coordsValid ? '' : 'Pendente de localização GPS.',
+      entityStatus: deriveEntityLifecycleStatus({
+        isActive: true,
+        badgeStatus: payload.badgeStatus,
+        badgeActiveUntil: payload.badgeStatus === 'active' ? payload.badgeActiveUntil.slice(0, 40) : '',
+        verificationStage: coordsValid
+          ? payload.badgeStatus === 'active'
+            ? 'approved'
+            : 'gps_verified'
+          : 'pending_visit',
+        hasValidGps: coordsValid,
+        gpsConfirmedByAdmin: coordsValid,
+        entrancePhotoUrl: payload.entrancePhotoUrl.trim().slice(0, 600),
+        name: payload.name.trim(),
+        primaryProvinceId: payload.primaryProvinceId,
+      }),
+      entityStatusUpdatedAt: serverTimestamp(),
       badgeProposal: 'none',
       badgeProposalReason: '',
       badgeProposedByUid: '',
@@ -1734,10 +1825,16 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         updatedAt: serverTimestamp(),
       });
       await setDoc(doc(db, 'entities', entityId), newRecord);
-      await syncPublicEntityRecord({
+      const syncStatus = await syncPublicEntityRecord({
         ...(newRecord as unknown as EntityProfileDoc),
         id: entityId,
       });
+      const publishNote =
+        syncStatus === 'blocked_missing_photo'
+          ? ' · Publicação pendente (falta foto real da porta)'
+          : syncStatus === 'blocked_invalid_gps' || syncStatus === 'blocked_unconfirmed_gps'
+            ? ' · Publicação pendente (GPS por confirmar)'
+            : '';
       await writeAuditLog(
         adminMember,
         payload.duplicateOverrideIds && payload.duplicateOverrideIds.length > 0
@@ -1746,8 +1843,8 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         'entity',
         entityId,
         payload.duplicateOverrideIds && payload.duplicateOverrideIds.length > 0
-          ? `Criação confirmada após aviso de duplicado (${payload.name.trim()} · ${cleanEmail}) · Semelhantes: ${payload.duplicateOverrideIds.slice(0, 5).join(', ')}`
-          : `Nova entidade vinculada (${payload.name.trim()} · ${cleanEmail}) · GPS: ${coordsValid ? payload.gpsMethod : 'pendente'} · Selo: ${payload.badgeStatus}`
+          ? `Criação confirmada após aviso de duplicado (${payload.name.trim()} · ${cleanEmail}) · Semelhantes: ${payload.duplicateOverrideIds.slice(0, 5).join(', ')}${publishNote}`
+          : `Nova entidade vinculada (${payload.name.trim()} · ${cleanEmail}) · GPS: ${coordsValid ? payload.gpsMethod : 'pendente'} · Selo: ${payload.badgeStatus}${publishNote}`
       );
       return {
         entityId,
@@ -1829,6 +1926,28 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         payload.badgeStatus === 'active' ? payload.badgeActiveUntil.trim().slice(0, 40) : '',
       verificationStage: payload.verificationStage,
       verificationNote: String(payload.verificationNote ?? existing.verificationNote ?? '').trim().slice(0, 400),
+      entityStatus: deriveEntityLifecycleStatus({
+        ...existing,
+        isActive: Boolean(payload.isActive),
+        badgeStatus: payload.badgeStatus,
+        badgeActiveUntil:
+          payload.badgeStatus === 'active' ? payload.badgeActiveUntil.trim().slice(0, 40) : '',
+        verificationStage: payload.verificationStage,
+        hasValidGps: coordsValid,
+        gpsConfirmedByAdmin: coordsValid,
+        entrancePhotoUrl: payload.entrancePhotoUrl.trim().slice(0, 600),
+      }),
+      entityStatusUpdatedAt: serverTimestamp(),
+      ...(payload.verificationStage === 'rejected'
+        ? {
+            rejectionReason: String(
+              payload.verificationNote ?? existing.verificationNote ?? existing.rejectionReason ?? ''
+            )
+              .trim()
+              .slice(0, 500),
+            rejectedAtMs: Date.now(),
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     };
 
@@ -1884,11 +2003,17 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
     const path = `entities/${entityId}`;
     try {
       await updateDoc(doc(db, 'entities', entityId), patch);
-      await syncPublicEntityRecord({
+      const syncStatus = await syncPublicEntityRecord({
         ...existing,
         ...(patch as Partial<EntityProfileDoc>),
         id: entityId,
       });
+      const publishNote =
+        syncStatus === 'blocked_missing_photo'
+          ? ' · Publicação bloqueada (falta foto real da porta)'
+          : syncStatus === 'blocked_unconfirmed_gps' || syncStatus === 'blocked_invalid_gps'
+            ? ' · Publicação bloqueada (GPS por confirmar)'
+            : '';
       await writeAuditLog(
         adminMember,
         payload.duplicateOverrideIds && payload.duplicateOverrideIds.length > 0
@@ -1897,8 +2022,8 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         'entity',
         entityId,
         payload.duplicateOverrideIds && payload.duplicateOverrideIds.length > 0
-          ? `Edição confirmada após aviso de duplicado (${cleanName}) · Campos: ${changedFields.join(', ') || 'confirmados'} · Semelhantes: ${payload.duplicateOverrideIds.slice(0, 5).join(', ')}`
-          : `Entidade editada (${cleanName}): ${changedFields.length > 0 ? changedFields.join(', ') : 'dados confirmados'}`
+          ? `Edição confirmada após aviso de duplicado (${cleanName}) · Campos: ${changedFields.join(', ') || 'confirmados'} · Semelhantes: ${payload.duplicateOverrideIds.slice(0, 5).join(', ')}${publishNote}`
+          : `Entidade editada (${cleanName}): ${changedFields.length > 0 ? changedFields.join(', ') : 'dados confirmados'}${publishNote}`
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1977,11 +2102,31 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
 
       try {
         if (action === 'grant_badge') {
-          if (!target.hasValidGps || !isValidAngolaCoordinates(target.latitude, target.longitude)) {
+          if (
+            !target.hasValidGps ||
+            !isValidAngolaCoordinates(target.latitude, target.longitude) ||
+            target.gpsConfirmedByAdmin !== true
+          ) {
             failed.push({
               id,
               name: target.name,
-              reason: 'Sem GPS válido na porta em Angola (regra de tolerância zero).',
+              reason: 'Sem GPS válido confirmado pelo Admin em Angola (regra de tolerância zero).',
+            });
+            continue;
+          }
+          if (!hasValidDoorPhoto(target.entrancePhotoUrl)) {
+            failed.push({
+              id,
+              name: target.name,
+              reason: 'Sem fotografia real da porta obrigatória (entrancePhotoUrl).',
+            });
+            continue;
+          }
+          if (isAlvaraExpired(target)) {
+            failed.push({
+              id,
+              name: target.name,
+              reason: 'Alvará/SIGTUR expirado — atualize a validade ou registe dispensa antes de ativar o selo.',
             });
             continue;
           }
@@ -1989,6 +2134,8 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
             badgeStatus: 'active',
             badgeActiveUntil: badgeUntil,
             verificationStage: 'approved',
+            entityStatus: 'VERIFIED',
+            entityStatusUpdatedAt: serverTimestamp(),
             badgeProposal: 'none',
             badgeProposalReason: '',
             badgeProposedByUid: '',
@@ -2001,13 +2148,32 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
           });
           succeeded.push({ id, name: target.name });
         } else if (action === 'approve') {
-          const nextStage: VerificationStage =
-            target.hasValidGps && isValidAngolaCoordinates(target.latitude, target.longitude)
-              ? 'approved'
-              : target.verificationStage || 'docs_checked';
+          const hasConfirmedGps =
+            target.hasValidGps === true &&
+            isValidAngolaCoordinates(target.latitude, target.longitude) &&
+            target.gpsConfirmedByAdmin === true;
+          if (!hasConfirmedGps) {
+            failed.push({
+              id,
+              name: target.name,
+              reason: 'Aguardando confirmação do GPS pelo Admin antes de aprovar.',
+            });
+            continue;
+          }
+          if (!hasValidDoorPhoto(target.entrancePhotoUrl)) {
+            failed.push({
+              id,
+              name: target.name,
+              reason: 'Sem fotografia real da porta obrigatória para aprovação pública.',
+            });
+            continue;
+          }
           await updateDoc(doc(db, 'entities', id), {
             isActive: true,
-            verificationStage: nextStage,
+            verificationStage: 'approved',
+            entityStatus:
+              target.badgeStatus === 'active' ? 'VERIFIED' : 'PENDING_VERIFICATION',
+            entityStatusUpdatedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           await syncPublicEntityRecord({
@@ -2019,6 +2185,8 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
           // suspend
           await updateDoc(doc(db, 'entities', id), {
             isActive: false,
+            entityStatus: 'SUSPENDED',
+            entityStatusUpdatedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           await syncPublicEntityRecord({
@@ -2086,6 +2254,8 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
     const nextStage: VerificationStage =
       target.verificationStage === 'approved' ? 'approved' : 'gps_verified';
 
+    const effectiveDoorPhotoPre =
+      payload.entrancePhotoUrl?.trim() || target.entrancePhotoUrl || '';
     const updatePatch: Record<string, unknown> = {
       latitude: Number(payload.latitude.toFixed(6)),
       longitude: Number(payload.longitude.toFixed(6)),
@@ -2093,6 +2263,14 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       hasValidGps: true,
       gpsConfirmedByAdmin: true,
       verificationStage: nextStage,
+      entityStatus: deriveEntityLifecycleStatus({
+        ...target,
+        hasValidGps: true,
+        gpsConfirmedByAdmin: true,
+        verificationStage: nextStage,
+        entrancePhotoUrl: effectiveDoorPhotoPre,
+      }),
+      entityStatusUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     if (payload.entrancePhotoUrl !== undefined && payload.entrancePhotoUrl.trim()) {
@@ -2102,17 +2280,19 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       updatePatch.referencePoint = payload.referencePoint.trim().slice(0, 250);
     }
 
+    const effectiveDoorPhoto =
+      payload.entrancePhotoUrl?.trim() || target.entrancePhotoUrl || '';
+
     try {
       await updateDoc(doc(db, 'entities', entityId), updatePatch);
-      await syncPublicEntityRecord({
+      const syncStatus = await syncPublicEntityRecord({
         ...target,
         latitude: Number(payload.latitude.toFixed(6)),
         longitude: Number(payload.longitude.toFixed(6)),
         gpsMethod: payload.gpsMethod,
         hasValidGps: true,
         gpsConfirmedByAdmin: true,
-        entrancePhotoUrl:
-          payload.entrancePhotoUrl?.trim() || target.entrancePhotoUrl || '',
+        entrancePhotoUrl: effectiveDoorPhoto,
         referencePoint:
           payload.referencePoint?.trim() || target.referencePoint || '',
       });
@@ -2121,9 +2301,19 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         'CONFIRM_ENTITY_GPS',
         'entity',
         entityId,
-        `Coordenadas GPS confirmadas (${payload.gpsMethod}: ${payload.latitude.toFixed(4)}, ${payload.longitude.toFixed(4)}) para ${target.name}`
+        `Coordenadas GPS confirmadas (${payload.gpsMethod}: ${payload.latitude.toFixed(4)}, ${payload.longitude.toFixed(4)}) para ${target.name}${
+          syncStatus === 'blocked_missing_photo'
+            ? ' · Publicação bloqueada até adicionar foto real da porta'
+            : ''
+        }`
       );
+      if (syncStatus === 'blocked_missing_photo') {
+        throw new Error('MISSING_DOOR_PHOTO');
+      }
     } catch (error) {
+      if (error instanceof Error && error.message === 'MISSING_DOOR_PHOTO') {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   };
@@ -2162,12 +2352,34 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
       throw new Error('LEVEL_1_OR_2_REQUIRED');
     }
     const target = entities.find((e) => e.id === entityId);
+    if (badgeStatus === 'active' && target) {
+      if (
+        target.hasValidGps !== true ||
+        !isValidAngolaCoordinates(target.latitude, target.longitude) ||
+        target.gpsConfirmedByAdmin !== true
+      ) {
+        throw new Error('GPS_ADMIN_CONFIRMATION_REQUIRED');
+      }
+      if (!hasValidDoorPhoto(target.entrancePhotoUrl)) {
+        throw new Error('MISSING_DOOR_PHOTO');
+      }
+      if (isAlvaraExpired(target)) {
+        throw new Error('ALVARA_EXPIRED_BADGE_BLOCKED');
+      }
+    }
     const path = `entities/${entityId}`;
     try {
       await updateDoc(doc(db, 'entities', entityId), {
         badgeStatus,
         badgeActiveUntil: badgeStatus === 'active' ? badgeActiveUntil.slice(0, 40) : '',
         verificationStage: badgeStatus === 'active' ? 'approved' : 'pending_visit',
+        entityStatus: deriveEntityLifecycleStatus({
+          ...(target || {}),
+          badgeStatus,
+          badgeActiveUntil: badgeStatus === 'active' ? badgeActiveUntil.slice(0, 40) : '',
+          verificationStage: badgeStatus === 'active' ? 'approved' : 'pending_visit',
+        }),
+        entityStatusUpdatedAt: serverTimestamp(),
         badgeProposal: 'none',
         badgeProposalReason: '',
         badgeProposedByUid: '',
@@ -2201,6 +2413,10 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
     try {
       await updateDoc(doc(db, 'entities', entityId), {
         isActive,
+        entityStatus: isActive
+          ? deriveEntityLifecycleStatus({ ...(target || {}), isActive: true })
+          : 'SUSPENDED',
+        entityStatusUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       if (target) {
@@ -2242,15 +2458,39 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
           nextBadgeStatus = 'expired';
           nextUntil = '';
         } else if (target.badgeProposal === 'grant') {
+          if (
+            target.hasValidGps !== true ||
+            !isValidAngolaCoordinates(target.latitude, target.longitude) ||
+            target.gpsConfirmedByAdmin !== true
+          ) {
+            throw new Error('GPS_ADMIN_CONFIRMATION_REQUIRED');
+          }
+          if (!hasValidDoorPhoto(target.entrancePhotoUrl)) {
+            throw new Error('MISSING_DOOR_PHOTO');
+          }
+          if (isAlvaraExpired(target)) {
+            throw new Error('ALVARA_EXPIRED_BADGE_BLOCKED');
+          }
           nextBadgeStatus = 'active';
           nextUntil = badgeActiveUntil || new Date(Date.now() + 365 * 86400000).toISOString().split('T')[0];
         }
       }
 
+      const nextStage =
+        approve && nextBadgeStatus === 'active'
+          ? 'approved'
+          : target.verificationStage || 'pending_visit';
       await updateDoc(doc(db, 'entities', entityId), {
         badgeStatus: nextBadgeStatus,
         badgeActiveUntil: nextUntil,
-        verificationStage: approve && nextBadgeStatus === 'active' ? 'approved' : target.verificationStage || 'pending_visit',
+        verificationStage: nextStage,
+        entityStatus: deriveEntityLifecycleStatus({
+          ...target,
+          badgeStatus: nextBadgeStatus,
+          badgeActiveUntil: nextUntil,
+          verificationStage: nextStage,
+        }),
+        entityStatusUpdatedAt: serverTimestamp(),
         badgeProposal: 'none',
         badgeProposalReason: '',
         badgeProposedByUid: '',
@@ -2281,23 +2521,560 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
     note: string
   ) => {
     if (!adminMember) return;
+    const target = entities.find((e) => e.id === entityId);
+    const cleanNote = note.trim().slice(0, 400);
+    if (stage === 'rejected' && cleanNote.length < 3) {
+      throw new Error('REJECTION_REASON_REQUIRED');
+    }
+    const nextEntityStatus: EntityLifecycleStatus =
+      stage === 'rejected'
+        ? 'REJECTED'
+        : deriveEntityLifecycleStatus({
+            ...(target || {}),
+            verificationStage: stage,
+          });
     const path = `entities/${entityId}`;
     try {
       await updateDoc(doc(db, 'entities', entityId), {
         verificationStage: stage,
-        verificationNote: note.trim().slice(0, 400),
+        verificationNote: cleanNote,
+        entityStatus: nextEntityStatus,
+        entityStatusUpdatedAt: serverTimestamp(),
+        ...(stage === 'rejected'
+          ? {
+              rejectionReason: cleanNote.slice(0, 500),
+              rejectedAtMs: Date.now(),
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       await writeAuditLog(
         adminMember,
-        'UPDATE_VERIFICATION',
+        stage === 'rejected' ? 'REJECT_ENTITY' : 'UPDATE_VERIFICATION',
         'entity',
         entityId,
-        `Estado de verificação atualizado para ${stage}`
+        stage === 'rejected'
+          ? `Entidade rejeitada (${target?.name || entityId}) · Motivo notificado à entidade: ${cleanNote}`
+          : `Estado de verificação atualizado para ${stage} (${nextEntityStatus})`
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
+  };
+
+  const createEntityWithInvite = async (
+    payload: Omit<CreateAdminEntityPayload, 'initialPassword'> & { ttlHours?: number }
+  ) => {
+    if (!adminMember || adminMember.level > 2 || !twoFactorVerified) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const cleanEmail = payload.entityEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('ADMIN_CREATE_ENTITY_EMAIL_REQUIRED');
+    }
+    const cleanName = payload.name.trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      throw new Error('ENTITY_NAME_REQUIRED');
+    }
+
+    const token = generateInviteTokenHex(32);
+    const tokenHash = await sha256Hex(token);
+    const expiresAtMs = computeInviteExpiryMs(
+      payload.ttlHours || ENTITY_INVITE_DEFAULT_TTL_HOURS
+    );
+    const inviteUrl = buildEntityInviteUrl(token);
+
+    const entityId = `ent_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const coordsValid =
+      payload.hasValidGps && isValidAngolaCoordinates(payload.latitude, payload.longitude);
+    const cleanOtherProvinces = Array.isArray(payload.otherProvinces)
+      ? Array.from(
+          new Set(
+            payload.otherProvinces
+              .map((p) => p.trim())
+              .filter((p) => p && p !== payload.primaryProvinceId)
+          )
+        ).slice(0, 21)
+      : [];
+    const cleanDoorPhoto = payload.entrancePhotoUrl.trim().slice(0, 600);
+    const initialStatus = deriveEntityLifecycleStatus({
+      isActive: true,
+      badgeStatus: payload.badgeStatus,
+      badgeActiveUntil: payload.badgeStatus === 'active' ? payload.badgeActiveUntil.slice(0, 40) : '',
+      verificationStage: coordsValid
+        ? payload.badgeStatus === 'active'
+          ? 'approved'
+          : 'gps_verified'
+        : 'pending_visit',
+      hasValidGps: coordsValid,
+      gpsConfirmedByAdmin: coordsValid,
+      entrancePhotoUrl: cleanDoorPhoto,
+      name: cleanName,
+      primaryProvinceId: payload.primaryProvinceId,
+    });
+
+    const newRecord: Record<string, unknown> = {
+      id: entityId,
+      ownerUid: 'unclaimed_invited',
+      entityEmail: cleanEmail.slice(0, 160),
+      mustChangePassword: false,
+      entityInviteHash: tokenHash,
+      name: cleanName,
+      category: payload.category,
+      primaryProvinceId: payload.primaryProvinceId,
+      otherProvinces: cleanOtherProvinces,
+      municipality: payload.municipality.trim().slice(0, 120),
+      referencePoint: payload.referencePoint.trim().slice(0, 250),
+      latitude: coordsValid ? Number(payload.latitude) : 0,
+      longitude: coordsValid ? Number(payload.longitude) : 0,
+      entrancePhotoUrl: cleanDoorPhoto,
+      badgeStatus: payload.badgeStatus,
+      badgeActiveUntil: payload.badgeStatus === 'active' ? payload.badgeActiveUntil.slice(0, 40) : '',
+      paymentMethods: ['multicaixa_express', 'local'],
+      paymentInstructions: '',
+      basePriceAoa: Math.max(0, Number(payload.basePriceAoa) || 0),
+      contactPhone: String(payload.contactPhone || '').trim().slice(0, 40),
+      openingHours:
+        payload.category === 'restaurantes' || payload.category === 'saude'
+          ? '08:00 - 22:00'
+          : payload.category === 'transportes_experiencias' &&
+              payload.transportServiceType === 'combustivel'
+            ? '06:00 - 22:00'
+            : '',
+      ...(payload.category === 'saude'
+        ? buildInitialHealthEntityFields(payload.healthSubcategory)
+        : {}),
+      ...(payload.category === 'transportes_experiencias'
+        ? buildInitialTransportEntityFields(payload.transportServiceType)
+        : {}),
+      isActive: true,
+      gpsMethod: payload.gpsMethod,
+      hasValidGps: coordsValid,
+      gpsConfirmedByAdmin: coordsValid,
+      verificationStage: coordsValid
+        ? payload.badgeStatus === 'active'
+          ? 'approved'
+          : 'gps_verified'
+        : 'pending_visit',
+      verificationNote: coordsValid ? '' : 'Pendente de localização GPS.',
+      entityStatus: initialStatus,
+      entityStatusUpdatedAt: serverTimestamp(),
+      badgeProposal: 'none',
+      badgeProposalReason: '',
+      badgeProposedByUid: '',
+      responseCount: 0,
+      totalResponseMs: 0,
+      avgResponseMinutes: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'entities', entityId), newRecord);
+      batch.set(doc(db, 'entityInvites', tokenHash), {
+        entityId,
+        entityName: cleanName,
+        category: payload.category,
+        primaryProvinceId: payload.primaryProvinceId,
+        email: cleanEmail.slice(0, 160),
+        status: 'pending',
+        revoked: false,
+        expiresAtMs,
+        invitedByUid: adminMember.uid,
+        emailDeliveryStatus: 'pending',
+        emailDeliveryError: '',
+        emailSentAtMs: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await writeAuditLog(
+        adminMember,
+        'CREATE_ENTITY_WITH_INVITE',
+        'entity',
+        entityId,
+        `Entidade criada com convite único 72h (${cleanName} · ${cleanEmail}) · Estado: ${initialStatus}`
+      );
+
+      return {
+        entityId,
+        entityName: cleanName,
+        category: payload.category,
+        primaryProvinceId: payload.primaryProvinceId,
+        email: cleanEmail,
+        inviteUrl,
+        expiresAtMs,
+        tokenHash,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `entities/${entityId}`);
+      throw error;
+    }
+  };
+
+  const revokeEntityInvite = async (tokenHash: string) => {
+    if (!adminMember || adminMember.level > 2 || !twoFactorVerified) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const target = entityInvites.find((i) => i.id === tokenHash);
+    try {
+      await updateDoc(doc(db, 'entityInvites', tokenHash), {
+        status: 'revoked',
+        revoked: true,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        adminMember,
+        'REVOKE_ENTITY_INVITE',
+        'entityInvite',
+        tokenHash,
+        `Convite de entidade revogado (${target?.entityName || tokenHash} · ${target?.email || ''})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `entityInvites/${tokenHash}`);
+      throw error;
+    }
+  };
+
+  const backfillEntityStatuses = async () => {
+    if (!adminMember || adminMember.level > 2 || !twoFactorVerified) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const snap = await getDocs(query(collection(db, 'entities'), limit(1000)));
+    const allDocs: EntityProfileDoc[] = snap.docs.map((d) => ({
+      ...(d.data() as Omit<EntityProfileDoc, 'id'>),
+      id: d.id,
+    }));
+    const preview = computeEntityStatusMigrationPreview(allDocs);
+    if (preview.pendingMigration > 0) {
+      for (let i = 0; i < preview.items.length; i += 300) {
+        const batch = writeBatch(db);
+        preview.items.slice(i, i + 300).forEach((item) => {
+          batch.update(doc(db, 'entities', item.id), {
+            entityStatus: item.nextStatus,
+            entityStatusUpdatedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+      const summaryParts = ENTITY_LIFECYCLE_STATES.filter(
+        (s) => preview.countsByState[s] > 0
+      ).map((s) => `${s}=${preview.countsByState[s]}`);
+      await writeAuditLog(
+        adminMember,
+        'MIGRATE_ENTITY_STATUSES',
+        'entity',
+        'batch',
+        `Migração segura entityStatus concluída: ${preview.pendingMigration} entidades atualizadas (${summaryParts.join(', ')})`
+      );
+    }
+    return {
+      updatedCount: preview.pendingMigration,
+      countsByState: preview.countsByState,
+    };
+  };
+
+  const updateEntityComplianceByAdmin = async (
+    entityId: string,
+    payload: {
+      nif?: string;
+      alvaraNumber?: string;
+      alvaraExpiresAt?: string;
+      alvaraNotApplicable?: boolean;
+      alvaraNotApplicableReason?: string;
+      staffCount?: number;
+      capacityValue?: number;
+    }
+  ) => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const target = entities.find((e) => e.id === entityId);
+    if (!target) return;
+
+    const cleanNif = normalizeAngolaNif(payload.nif ?? target.nif ?? '');
+    if (cleanNif && !isValidAngolaNif(cleanNif)) {
+      throw new Error('INVALID_ANGOLA_NIF');
+    }
+    const cleanExp = String(payload.alvaraExpiresAt ?? target.alvaraExpiresAt ?? '').trim();
+    if (cleanExp && !isValidIsoDateOnly(cleanExp)) {
+      throw new Error('INVALID_ALVARA_DATE');
+    }
+
+    const notApplicable = Boolean(payload.alvaraNotApplicable);
+    const exemptionReason = String(payload.alvaraNotApplicableReason || '').trim().slice(0, 300);
+    if (notApplicable && exemptionReason.length < 3) {
+      throw new Error('ALVARA_EXEMPTION_REASON_REQUIRED');
+    }
+
+    const staffCount =
+      payload.staffCount !== undefined && Number.isFinite(Number(payload.staffCount))
+        ? Math.min(100000, Math.max(0, Math.floor(Number(payload.staffCount))))
+        : target.staffCount;
+    const capacityValue =
+      payload.capacityValue !== undefined && Number.isFinite(Number(payload.capacityValue))
+        ? Math.min(100000, Math.max(0, Math.floor(Number(payload.capacityValue))))
+        : target.capacityValue;
+    const capacityUnit = getCapacityUnitForEntity(
+      target.category,
+      target.healthSubcategory,
+      target.transportServiceType
+    );
+
+    const updateBody: Record<string, unknown> = {
+      nif: cleanNif,
+      alvaraNumber: String(payload.alvaraNumber ?? target.alvaraNumber ?? '').trim().slice(0, 80),
+      alvaraExpiresAt: cleanExp,
+      alvaraNotApplicable: notApplicable,
+      alvaraNotApplicableReason: notApplicable ? exemptionReason : '',
+      alvaraNotApplicableByUid: notApplicable ? adminMember.uid : '',
+      alvaraNotApplicableAtMs: notApplicable ? Date.now() : 0,
+      capacityUnit,
+      complianceUpdatedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    };
+    if (staffCount !== undefined) updateBody.staffCount = staffCount;
+    if (capacityValue !== undefined) updateBody.capacityValue = capacityValue;
+
+    const path = `entities/${entityId}`;
+    try {
+      await updateDoc(doc(db, 'entities', entityId), updateBody);
+      await writeAuditLog(
+        adminMember,
+        notApplicable ? 'SET_ALVARA_EXEMPTION' : 'UPDATE_ENTITY_COMPLIANCE',
+        'entity',
+        entityId,
+        notApplicable
+          ? `Dispensa de alvará registada para ${target.name}: ${exemptionReason}`
+          : `Dados fiscais/documentais atualizados para ${target.name} (NIF=${cleanNif ? 'definido' : 'vazio'}, alvará=${updateBody.alvaraNumber || 'vazio'})`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  };
+
+  const reconcileExpiredDocuments = async (entityIds?: string[]) => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const candidates = computeExpiredDocumentsReconciliationPreview(entities).filter(
+      (c) => !entityIds || entityIds.includes(c.id)
+    );
+    const updatedIds: string[] = [];
+
+    for (const item of candidates) {
+      const target = entities.find((e) => e.id === item.id);
+      if (!target) continue;
+      // Move para EXPIRED_DOCUMENTS e desativa o selo, SEM alterar isActive (sem despublicar silenciosamente)
+      await updateDoc(doc(db, 'entities', item.id), {
+        entityStatus: 'EXPIRED_DOCUMENTS',
+        entityStatusUpdatedAt: serverTimestamp(),
+        badgeStatus: 'expired',
+        badgeActiveUntil: '',
+        updatedAt: serverTimestamp(),
+      });
+      if (target.badgeStatus === 'active') {
+        await syncPublicEntityRecord({
+          ...target,
+          badgeStatus: 'expired',
+          badgeActiveUntil: '',
+        });
+      }
+      updatedIds.push(item.id);
+    }
+
+    if (updatedIds.length > 0) {
+      await writeAuditLog(
+        adminMember,
+        'RECONCILE_EXPIRED_DOCUMENTS',
+        'entity',
+        'batch',
+        `Transição manual confirmada para EXPIRED_DOCUMENTS (${updatedIds.length} entidades; isActive preservado)`
+      );
+    }
+
+    return {
+      updatedCount: updatedIds.length,
+      updatedIds,
+    };
+  };
+
+  const fetchMonthlyClosingsByPeriod = async (
+    periodKey: string
+  ): Promise<EntityMonthlyClosingDoc[]> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const cleanPeriod = periodKey.trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) {
+      return [];
+    }
+    const path = `monthlyClosings(periodKey=${cleanPeriod})`;
+    try {
+      const q = query(
+        collectionGroup(db, 'monthlyClosings'),
+        where('periodKey', '==', cleanPeriod),
+        limit(200)
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as EntityMonthlyClosingDoc);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+      throw error;
+    }
+  };
+
+  const correctEntityMonthlyClosing = async (params: {
+    entityId: string;
+    periodKey: string;
+    correctedCompletedBookingsCount: number;
+    correctedServiceUnitsCount: number;
+    correctedRevenueAoa: number;
+    correctedStaffCount: number;
+    correctionReason: string;
+  }): Promise<EntityMonthlyClosingDoc> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const reason = params.correctionReason.trim().slice(0, 500);
+    if (reason.length < 10) {
+      throw new Error('CORRECTION_REASON_TOO_SHORT');
+    }
+    const cleanBookings = Math.min(1000000, Math.max(0, Math.floor(Number(params.correctedCompletedBookingsCount) || 0)));
+    const cleanUnits = Math.min(10000000, Math.max(0, Math.floor(Number(params.correctedServiceUnitsCount) || 0)));
+    const cleanRevenue = Math.min(1000000000000, Math.max(0, Math.round(Number(params.correctedRevenueAoa) || 0)));
+    const cleanStaff = Math.min(100000, Math.max(0, Math.floor(Number(params.correctedStaffCount) || 0)));
+    const nowMs = Date.now();
+    const path = `entities/${params.entityId}/monthlyClosings/${params.periodKey}`;
+    const ref = doc(db, 'entities', params.entityId, 'monthlyClosings', params.periodKey);
+
+    try {
+      const result = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) {
+          throw new Error('CLOSING_NOT_FOUND');
+        }
+        const existing = snap.data() as EntityMonthlyClosingDoc;
+        const nextCount = (existing.correctionCount || 0) + 1;
+        const correctionPatch = {
+          adminCorrected: true,
+          correctedCompletedBookingsCount: cleanBookings,
+          correctedServiceUnitsCount: cleanUnits,
+          correctedRevenueAoa: cleanRevenue,
+          correctedStaffCount: cleanStaff,
+          correctionReason: reason,
+          correctedByUid: adminMember.uid,
+          correctedByName: (adminMember.displayName || adminMember.email || 'Admin').slice(0, 120),
+          correctedAtMs: nowMs,
+          correctionCount: nextCount,
+          correctedAt: serverTimestamp(),
+        };
+        tx.update(ref, correctionPatch);
+        return { existing, updated: { ...existing, ...correctionPatch } as EntityMonthlyClosingDoc };
+      });
+
+      const prevBookings = result.existing.adminCorrected
+        ? result.existing.correctedCompletedBookingsCount ?? result.existing.declaredCompletedBookingsCount
+        : result.existing.declaredCompletedBookingsCount;
+      const prevUnits = result.existing.adminCorrected
+        ? result.existing.correctedServiceUnitsCount ?? result.existing.declaredServiceUnitsCount
+        : result.existing.declaredServiceUnitsCount;
+      const prevRev = result.existing.adminCorrected
+        ? result.existing.correctedRevenueAoa ?? result.existing.declaredRevenueAoa
+        : result.existing.declaredRevenueAoa;
+      const prevStaff = result.existing.adminCorrected
+        ? result.existing.correctedStaffCount ?? result.existing.declaredStaffCount
+        : result.existing.declaredStaffCount;
+
+      await writeAuditLog(
+        adminMember,
+        'CORRECT_MONTHLY_CLOSING',
+        'entity',
+        params.entityId,
+        `Correção fecho ${params.periodKey} (#${result.updated.correctionCount}) · Antes: ${prevBookings} res / ${prevUnits} un / ${prevRev} Kz / ${prevStaff} func · Depois: ${cleanBookings} res / ${cleanUnits} un / ${cleanRevenue} Kz / ${cleanStaff} func · Motivo: ${reason}`
+      );
+      return result.updated;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ['CLOSING_NOT_FOUND', 'CORRECTION_REASON_TOO_SHORT', 'LEVEL_1_OR_2_REQUIRED'].includes(error.message)
+      ) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
+    }
+  };
+
+  const fetchSearchCountsByProvince = async (): Promise<Record<string, number>> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    try {
+      const snap = await getDocs(query(collection(db, 'searchLogs'), limit(1500)));
+      const counts: Record<string, number> = {};
+      for (const d of snap.docs) {
+        const row = d.data() as Partial<SearchLogDoc>;
+        const prov = typeof row.provinceId === 'string' ? row.provinceId.trim() : '';
+        if (prov) {
+          counts[prov] = (counts[prov] || 0) + 1;
+        }
+      }
+      return counts;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'searchLogs');
+      throw error;
+    }
+  };
+
+  const fetchStatsMonthlySnapshot = async (periodKey: string): Promise<StatsMonthlyDoc | null> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    const cleanPeriod = periodKey.trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) {
+      return null;
+    }
+    try {
+      const snap = await getDoc(doc(db, 'statsMonthly', cleanPeriod));
+      return snap.exists() ? (snap.data() as StatsMonthlyDoc) : null;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `statsMonthly/${cleanPeriod}`);
+      throw error;
+    }
+  };
+
+  const fetchAvailableStatsMonthlyPeriods = async (): Promise<string[]> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    try {
+      const q = query(collection(db, 'statsMonthly'), orderBy(documentId(), 'desc'), limit(24));
+      const snap = await getDocs(q);
+      return snap.docs
+        .map((d) => d.id)
+        .filter((id) => /^\d{4}-(0[1-9]|1[0-2])$/.test(id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'statsMonthly');
+      throw error;
+    }
+  };
+
+  const saveStatsMonthlyWithAudit = async (snapshot: StatsMonthlyDoc): Promise<void> => {
+    if (!adminMember || adminMember.level > 2) {
+      throw new Error('LEVEL_1_OR_2_REQUIRED');
+    }
+    await saveStatsMonthlySnapshot(snapshot);
+    await writeAuditLog(
+      adminMember,
+      'GENERATE_STATS_MONTHLY',
+      'statsMonthly',
+      snapshot.periodKey,
+      `statsMonthly/${snapshot.periodKey} gravado: ${snapshot.searchesCount} pesq · ${snapshot.newTouristsCount} tur · ${snapshot.completedBookingsCount} res concl · ${snapshot.verifiedReviewsCount} aval · ${snapshot.monthlyClosingsSubmittedCount} fechos · ${snapshot.closingDeclaredRevenueAoaTotal} Kz decl.`
+    );
   };
 
   const proposeBadgeAction = async (
@@ -3396,6 +4173,7 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         loadMoreSosAlerts,
         teamMembers,
         teamInvites,
+        entityInvites,
         auditLogs,
         auditLogsTotalCount,
         auditLogsHasMore,
@@ -3412,6 +4190,17 @@ export const AdminAuthProvider: FC<{ children: ReactNode }> = ({ children }) => 
         logout,
         refreshLiveCounts,
         createEntityByAdmin,
+        createEntityWithInvite,
+        revokeEntityInvite,
+        backfillEntityStatuses,
+        updateEntityComplianceByAdmin,
+        reconcileExpiredDocuments,
+        fetchMonthlyClosingsByPeriod,
+        correctEntityMonthlyClosing,
+        fetchSearchCountsByProvince,
+        fetchStatsMonthlySnapshot,
+        fetchAvailableStatsMonthlyPeriods,
+        saveStatsMonthlyWithAudit,
         updateEntityByAdmin,
         deleteEntityByAdmin,
         bulkUpdateEntities,

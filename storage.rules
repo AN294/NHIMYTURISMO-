@@ -130,5 +130,56 @@ service firebase.storage {
           || isAuthorizedAdmin()
         );
     }
+
+    function isAllowedComplianceDoc() {
+      return request.resource.contentType.matches('^(application/pdf|image/(jpeg|png|webp))$')
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    // Restricted fiscal/license documents (Alvará / SIGTUR).
+    // NEVER publicly readable; NEVER listed; NO permanent public download URL stored in Firestore.
+    // PENDING TECH DEBT: Additional Admin Level 2 accounts require Auth custom claims
+    // (`adminLevel in [1, 2]` && `twoFactorVerified == true`) or a server-side proxy before
+    // reading these files, because Storage cross-service rules only support `(default)` Firestore.
+    // Admin Level 3 MUST NEVER be granted access to this path.
+    match /entities/{entityId}/compliance/{ownerUid}/{fileName} {
+      allow get: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidFileName(fileName)
+        && (request.auth.uid == ownerUid || isAuthorizedAdmin());
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidFileName(fileName)
+        && (request.auth.uid == ownerUid || isAuthorizedAdmin())
+        && isAllowedComplianceDoc()
+        && hasValidOwnershipMetadata(entityId, ownerUid)
+        && request.resource.metadata.documentKind == 'alvara';
+
+      allow update: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidFileName(fileName)
+        && (request.auth.uid == ownerUid || isAuthorizedAdmin())
+        && resource.metadata.ownerUid == ownerUid
+        && resource.metadata.entityId == entityId
+        && isAllowedComplianceDoc()
+        && hasValidOwnershipMetadata(entityId, ownerUid)
+        && request.resource.metadata.documentKind == 'alvara';
+
+      allow delete: if isVerifiedUser()
+        && isValidId(entityId)
+        && isValidId(ownerUid)
+        && isValidFileName(fileName)
+        && (
+          (request.auth.uid == ownerUid && resource.metadata.ownerUid == ownerUid)
+          || isAuthorizedAdmin()
+        );
+    }
   }
 }

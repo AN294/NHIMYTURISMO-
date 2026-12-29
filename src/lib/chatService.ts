@@ -19,7 +19,15 @@ import {
   TouristProfileDoc,
 } from '../types';
 
-export type RequiredProfileField = 'fullName' | 'photoUrl' | 'country' | 'preferredLanguage';
+import { isValidNationalitySlug } from './touristProfile';
+
+export type RequiredProfileField =
+  | 'fullName'
+  | 'photoUrl'
+  | 'country'
+  | 'preferredLanguage'
+  | 'nationality'
+  | 'nationalityOther';
 
 export const SLOW_REPLY_THRESHOLD_MS = 15 * 60 * 1000; // 15 minutes
 
@@ -28,7 +36,7 @@ export function getMissingTouristProfileFields(
 ): RequiredProfileField[] {
   const missing: RequiredProfileField[] = [];
   if (!profile) {
-    return ['fullName', 'photoUrl', 'country', 'preferredLanguage'];
+    return ['fullName', 'photoUrl', 'country', 'preferredLanguage', 'nationality'];
   }
   if (!profile.fullName || profile.fullName.trim().length < 2) {
     missing.push('fullName');
@@ -41,6 +49,14 @@ export function getMissingTouristProfileFields(
   }
   if (!['pt', 'en', 'fr'].includes(profile.preferredLanguage)) {
     missing.push('preferredLanguage');
+  }
+  if (!profile.nationality || !isValidNationalitySlug(profile.nationality)) {
+    missing.push('nationality');
+  } else if (
+    profile.nationality === 'outro' &&
+    (!profile.nationalityOther || profile.nationalityOther.trim().length < 2)
+  ) {
+    missing.push('nationalityOther');
   }
   return missing;
 }

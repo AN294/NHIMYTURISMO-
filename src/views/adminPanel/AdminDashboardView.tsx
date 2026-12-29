@@ -17,9 +17,26 @@ import { AdminEvolutionChart } from '../../components/admin/AdminEvolutionChart'
 import { TrustScoreModal } from '../../components/admin/TrustScoreModal';
 import { AdminProvinceHeatmap } from '../../components/admin/AdminProvinceHeatmap';
 import { AdminAutoAlertsCard } from '../../components/admin/AdminAutoAlertsCard';
+import { AdminComplianceModal } from '../../components/admin/AdminComplianceModal';
+import { ExpiredDocumentsPreviewModal } from '../../components/admin/ExpiredDocumentsPreviewModal';
 import { DuplicateWarningModal } from '../../components/admin/DuplicateWarningModal';
 import { ScheduledReportsSection } from '../../components/admin/ScheduledReportsSection';
+import { AdminMonthlyClosingsSection } from '../../components/admin/AdminMonthlyClosingsSection';
+import { AdminStatsMonthlySection } from '../../components/admin/AdminStatsMonthlySection';
+import { AdminExecutiveSummaryCard } from '../../components/admin/AdminExecutiveSummaryCard';
+import { AdminNationalityCategoryPanel } from '../../components/admin/AdminNationalityCategoryPanel';
+import {
+  AdminEntityApplicationsSection,
+  markEntityApplicationApproved,
+} from '../../components/admin/AdminEntityApplicationsSection';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
+import { getPreviousPeriodKey, isValidPeriodKey, shiftPeriodKey } from '../../lib/monthlyClosing';
 import { computeAdminAutoAlerts } from '../../lib/adminAlerts';
+import {
+  computeExpiredDocumentsReconciliationPreview,
+  evaluateAlvaraExpiry,
+  evaluateEntityComplianceCompleteness,
+} from '../../lib/entityCompliance';
 import {
   DuplicateMatchResult,
   findDeterministicDuplicates,
@@ -37,16 +54,38 @@ import {
   getTransportServiceTypeLabel,
 } from '../../lib/transportHelpers';
 import {
+  ENTITY_LIFECYCLE_STATES,
+  computeEntityStatusMigrationPreview,
+  getEntityStatusBadgeClasses,
+  getEntityStatusLabel,
+  resolveEntityLifecycleStatus,
+} from '../../lib/entityStateMachine';
+import {
+  formatInviteRemainingTime,
+  resolveInviteEffectiveStatus,
+} from '../../lib/inviteHelpers';
+import { getMissingTouristProfileFields } from '../../lib/chatService';
+import {
+  getNationalityLabel,
+  getNightsStayedLabel,
+  getOriginDisplayLabel,
+  getTravelCompanionLabel,
+  getTravelerTypeLabel,
+} from '../../lib/touristProfile';
+import {
   AdminCreatedEntityHandoff,
   AdminLevel,
   BadgeProposalType,
   BadgeStatus,
   CategorySlug,
+  EntityApplicationDoc,
+  EntityLifecycleStatus,
   EntityProfileDoc,
   GpsMarkingMethod,
   HealthSubcategory,
   ModerationSourceType,
   SosAlertStatus,
+  StatsMonthlyDoc,
   TouristProfileDoc,
   TransportServiceType,
   VerificationStage,
@@ -194,6 +233,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     loadMoreSosAlerts,
     teamMembers,
     teamInvites,
+    entityInvites,
     auditLogs,
     auditLogsTotalCount,
     auditLogsHasMore,
@@ -203,6 +243,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     changeOwnPassword,
     refreshLiveCounts,
     createEntityByAdmin,
+    createEntityWithInvite,
+    revokeEntityInvite,
+    backfillEntityStatuses,
+    updateEntityComplianceByAdmin,
+    reconcileExpiredDocuments,
     updateEntityByAdmin,
     deleteEntityByAdmin,
     bulkUpdateEntities,
@@ -221,12 +266,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     updateTeamMemberLevel,
     toggleBlockTeamMember,
     revokeInvite,
+    fetchSearchCountsByProvince,
+    fetchStatsMonthlySnapshot,
+    fetchAvailableStatsMonthlyPeriods,
   } = useAdminAuth();
 
   // Strictly 5 tabs
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [searchCountsByProvince, setSearchCountsByProvince] = useState<Record<string, number>>({});
+  const [searchDataLoaded, setSearchDataLoaded] = useState(false);
+
+  // Fase 3 - Bloco 1: Painel Executivo & camadas históricas statsMonthly (exclusivo L1/L2)
+  const [selectedStatsPeriod, setSelectedStatsPeriod] = useState<string>(() => getPreviousPeriodKey());
+  const [availableStatsPeriods, setAvailableStatsPeriods] = useState<string[]>([]);
+  const [currentStatsMonthly, setCurrentStatsMonthly] = useState<StatsMonthlyDoc | null>(null);
+  const [previousStatsMonthly, setPreviousStatsMonthly] = useState<StatsMonthlyDoc | null>(null);
+  const [statsMonthlyLoading, setStatsMonthlyLoading] = useState(false);
+  const [statsMonthlyReloadNonce, setStatsMonthlyReloadNonce] = useState(0);
+  const [kpiLastRefreshedAtMs, setKpiLastRefreshedAtMs] = useState<number | null>(null);
 
   // Header own-password drawer
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -245,6 +304,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
   const [searchTerm, setSearchTerm] = useState('');
   const [filterProv, setFilterProv] = useState('');
   const [filterCat, setFilterCat] = useState('');
+  const [filterEntityStatus, setFilterEntityStatus] = useState<'' | EntityLifecycleStatus>('');
   const [trustSort, setTrustSort] = useState<'default' | 'asc' | 'desc'>('default');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
@@ -302,6 +362,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
   const [entBadgeUntil, setEntBadgeUntil] = useState(defaultUntil);
   const [entEmail, setEntEmail] = useState('');
   const [entPassword, setEntPassword] = useState('');
+  const [createAccessMode, setCreateAccessMode] = useState<'invite' | 'password'>('invite');
+  const [pendingApplication, setPendingApplication] = useState<EntityApplicationDoc | null>(null);
+  const [applicationsRefreshSignal, setApplicationsRefreshSignal] = useState(0);
+  const [createdInviteHandoff, setCreatedInviteHandoff] = useState<{
+    entityId: string;
+    entityName: string;
+    category: CategorySlug;
+    primaryProvinceId: string;
+    email: string;
+    inviteUrl: string;
+    expiresAtMs: number;
+    tokenHash: string;
+  } | null>(null);
+  const [showMigrationPreview, setShowMigrationPreview] = useState(false);
+  const [migratingStatuses, setMigratingStatuses] = useState(false);
+  const [complianceModalEntity, setComplianceModalEntity] = useState<EntityProfileDoc | null>(null);
+  const [expiredPreviewModalOpen, setExpiredPreviewModalOpen] = useState(false);
   const [entOtherProvinces, setEntOtherProvinces] = useState<string[]>([]);
   const [creatingEntity, setCreatingEntity] = useState(false);
   const [createdHandoff, setCreatedHandoff] = useState<AdminCreatedEntityHandoff | null>(null);
@@ -391,6 +468,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         catalogCount,
         reviewStats: reviewStatsByEntity[ent.id] || null,
         reports: moderationReports,
+        audience: 'admin',
       });
     }
     return map;
@@ -401,6 +479,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     const list = entities.filter((e) => {
       if (filterProv && e.primaryProvinceId !== filterProv) return false;
       if (filterCat && e.category !== filterCat) return false;
+      if (filterEntityStatus && resolveEntityLifecycleStatus(e) !== filterEntityStatus) {
+        return false;
+      }
       if (q) {
         const provName =
           ANGOLA_PROVINCES.find((p) => p.id === e.primaryProvinceId)?.name || e.primaryProvinceId;
@@ -427,7 +508,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       );
     }
     return list;
-  }, [entities, searchTerm, filterProv, filterCat, trustSort, trustScoresByEntity]);
+  }, [entities, searchTerm, filterProv, filterCat, filterEntityStatus, trustSort, trustScoresByEntity]);
+
+  const entityStatusMigrationPreview = useMemo(
+    () => computeEntityStatusMigrationPreview(entities),
+    [entities]
+  );
 
   const verificationItems = useMemo(() => {
     return entities.filter(
@@ -437,6 +523,111 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         (e.verificationStage && e.verificationStage !== 'approved')
     );
   }, [entities]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !authUser ||
+      !authUser.emailVerified ||
+      !adminMember ||
+      adminMember.isBlocked ||
+      adminMember.level > 2 ||
+      (twoFactorRequired && !twoFactorVerified)
+    ) {
+      setSearchCountsByProvince({});
+      setSearchDataLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    fetchSearchCountsByProvince()
+      .then((counts) => {
+        if (!cancelled) {
+          setSearchCountsByProvince(counts);
+          setSearchDataLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSearchDataLoaded(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUser, adminMember?.uid, adminMember?.level, adminMember?.isBlocked, twoFactorRequired, twoFactorVerified]);
+
+  useEffect(() => {
+    if (isAdminGateCleared && kpiLastRefreshedAtMs === null) {
+      setKpiLastRefreshedAtMs(Date.now());
+    }
+  }, [isAdminGateCleared, kpiLastRefreshedAtMs]);
+
+  useEffect(() => {
+    if (!isAdminGateCleared || !adminMember || adminMember.level > 2) {
+      setAvailableStatsPeriods([]);
+      setCurrentStatsMonthly(null);
+      setPreviousStatsMonthly(null);
+      setStatsMonthlyLoading(false);
+      return;
+    }
+    let cancelled = false;
+    fetchAvailableStatsMonthlyPeriods()
+      .then((periods) => {
+        if (!cancelled) {
+          setAvailableStatsPeriods(periods);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableStatsPeriods([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminGateCleared, adminMember?.uid, adminMember?.level, statsMonthlyReloadNonce]);
+
+  useEffect(() => {
+    if (!isAdminGateCleared || !adminMember || adminMember.level > 2 || !isValidPeriodKey(selectedStatsPeriod)) {
+      return;
+    }
+    let cancelled = false;
+    const prevPeriod = shiftPeriodKey(selectedStatsPeriod, -1);
+    setStatsMonthlyLoading(true);
+    Promise.all([
+      fetchStatsMonthlySnapshot(selectedStatsPeriod),
+      fetchStatsMonthlySnapshot(prevPeriod),
+    ])
+      .then(([curr, prev]) => {
+        if (!cancelled) {
+          setCurrentStatsMonthly(curr);
+          setPreviousStatsMonthly(prev);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCurrentStatsMonthly(null);
+          setPreviousStatsMonthly(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setStatsMonthlyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isAdminGateCleared,
+    adminMember?.uid,
+    adminMember?.level,
+    selectedStatsPeriod,
+    statsMonthlyReloadNonce,
+  ]);
+
+  const jumpToStatsMonthly = () => {
+    setActiveTab('reports');
+    setTimeout(() => {
+      document
+        .getElementById('admin-stats-monthly-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
 
   // Security Gate: Require active non-blocked, email-verified, 2FA-verified (L1/2) NHIMY Admin
   if (
@@ -546,6 +737,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     [entities, moderationReports]
   );
 
+  const expiredReconcileCandidates = useMemo(
+    () => computeExpiredDocumentsReconciliationPreview(entities),
+    [entities]
+  );
+
   const jumpToEntityById = (entityId: string) => {
     setActiveTab('entities');
     setFilterProv('');
@@ -576,8 +772,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     try {
       const prov = ANGOLA_PROVINCES.find((p) => p.id === entProvince);
       const valid = entHasValidGps && isValidAngolaCoordinates(entLat, entLng);
-
-      const handoff = await createEntityByAdmin({
+      const basePayload = {
         name: entName,
         category: entCategory,
         healthSubcategory: entCategory === 'saude' ? entHealthSubcategory : undefined,
@@ -597,10 +792,44 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         badgeStatus: entBadgeStatus,
         badgeActiveUntil: entBadgeStatus === 'active' ? entBadgeUntil : '',
         entityEmail: entEmail.trim().toLowerCase(),
-        initialPassword: entPassword.trim(),
         duplicateOverrideIds,
-      });
-      setCreatedHandoff(handoff);
+      };
+
+      if (createAccessMode === 'invite') {
+        const inviteHandoff = await createEntityWithInvite({
+          ...basePayload,
+          ttlHours: 72,
+        });
+        setCreatedInviteHandoff(inviteHandoff);
+        setCreatedHandoff(null);
+
+        // Only mark the application approved AFTER the invite is created
+        if (pendingApplication && adminMember) {
+          try {
+            await markEntityApplicationApproved({
+              application: pendingApplication,
+              linkedEntityId: inviteHandoff.entityId,
+              adminUid: adminMember.uid,
+              adminEmail: adminMember.email,
+              adminName: adminMember.displayName || adminMember.email,
+              adminLevel: adminMember.level,
+            });
+            setApplicationsRefreshSignal((v) => v + 1);
+          } catch (appErr) {
+            showErr(appErr);
+          } finally {
+            setPendingApplication(null);
+          }
+        }
+      } else {
+        const handoff = await createEntityByAdmin({
+          ...basePayload,
+          initialPassword: entPassword.trim(),
+        });
+        setCreatedHandoff(handoff);
+        setCreatedInviteHandoff(null);
+      }
+
       setDuplicateReviewModal(null);
       setEntName('');
       setEntHealthSubcategory('hospital_clinica');
@@ -611,7 +840,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       setEntEmail('');
       setEntPassword('');
       setEntOtherProvinces([]);
-      showToast(t.adminPanel.entityCreatedMsg);
+      showToast(
+        createAccessMode === 'invite'
+          ? language === 'en'
+            ? 'Entity created and 72h single-use invite link generated.'
+            : language === 'fr'
+              ? 'Entité créée et lien d’invitation 72h à usage unique généré.'
+              : 'Entidade criada e convite de uso único (72h) gerado.'
+          : t.adminPanel.entityCreatedMsg
+      );
     } catch (err) {
       showErr(err);
     } finally {
@@ -622,7 +859,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
   const handleCreateEntity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isLevel1Or2 || !entName.trim() || creatingEntity) return;
-    if (!entEmail.trim() || entPassword.trim().length < 6) {
+    if (!entEmail.trim()) {
+      showErr('ADMIN_CREATE_ENTITY_EMAIL_REQUIRED');
+      return;
+    }
+    if (createAccessMode === 'password' && entPassword.trim().length < 6) {
       showErr('ADMIN_ENTITY_CREDENTIALS_REQUIRED');
       return;
     }
@@ -870,30 +1111,33 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pt-20 pb-16">
       {/* Top Admin Header */}
-      <div className="bg-[#0B2545] text-white border-b border-white/10">
+      <div className="bg-gradient-to-b from-[#0B2545] to-[#0E2E54] text-white border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-emerald-300 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>{t.adminPanel.panelBadge}</span>
             </span>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-white mt-0.5">
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-[-0.02em] text-white mt-0.5">
               {t.adminPanel.panelTitle}
             </h1>
-            <p className="text-xs text-slate-300 mt-1">
-              {adminMember.displayName} · {adminMember.email} ·{' '}
+            <p className="text-xs text-slate-300 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>{adminMember.displayName}</span>
+              <span className="text-white/30" aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] text-slate-300/90">{adminMember.email}</span>
+              <span className="text-white/30" aria-hidden="true">·</span>
               <span className="text-orange-300 font-bold">{levelDisplayLabel}</span>
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               aria-label={t.ext.adminPanel.cmdTriggerBtn}
             >
-              <Search className="w-3.5 h-3.5 text-orange-300" />
+              <Search className="w-3.5 h-3.5 text-orange-300 shrink-0" />
               <span>{t.ext.adminPanel.cmdTriggerBtn}</span>
               <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono text-slate-200 border border-white/15">
                 Ctrl+K
@@ -910,61 +1154,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }, 80);
               }}
-              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 border ${
+              className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 border transition-colors ${
                 autoAlerts.some((a) => a.severity === 'critical')
                   ? 'bg-rose-600 hover:bg-rose-700 border-rose-400/50 text-white'
                   : autoAlerts.length > 0
                     ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/40 text-amber-200'
-                    : 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-200'
+                    : 'bg-white/[0.08] hover:bg-white/[0.15] border-white/15 text-slate-200'
               }`}
               title="Ver alertas automáticos em tempo real"
             >
-              <BellRing className="w-3.5 h-3.5" />
-              <span className="tabular-nums">Alertas ({autoAlerts.length})</span>
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono tabular-nums">Alertas ({autoAlerts.length})</span>
             </button>
-
-            {twoFactorRequired && (
-              <>
-                <span className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>{t.ext.adminPanel.twoFactorActiveBadge}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void lockTwoFactorSession();
-                    showToast(t.ext.adminPanel.twoFactorLockedToast);
-                  }}
-                  className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Lock className="w-3.5 h-3.5 text-amber-300" />
-                  <span>{t.ext.adminPanel.lockTwoFactorBtn}</span>
-                </button>
-              </>
-            )}
 
             <button
               onClick={() => {
                 setShowPasswordModal(!showPasswordModal);
                 setPwFeedback(null);
               }}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
-              <KeyRound className="w-4 h-4 text-[#EA580C]" />
+              <KeyRound className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
               <span>{t.adminPanel.changePasswordBtn}</span>
             </button>
 
             <button
               onClick={logout}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>{t.adminPanel.logoutBtn}</span>
             </button>
 
             <button
               onClick={onBackToHome}
-              className="px-3.5 py-2 rounded-xl bg-[#EA580C] hover:bg-[#D94A05] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3.5 py-2 rounded-xl bg-[#EA580C] hover:bg-[#D94A05] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors shadow-sm"
             >
               {t.nav.backToHome}
             </button>
@@ -1085,9 +1309,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
-                        {t.adminPanel.liveDbBadge}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                          {t.adminPanel.liveDbBadge}
+                        </span>
+                        {kpiLastRefreshedAtMs !== null && (
+                          <span className="text-[10px] font-medium text-slate-500 tabular-nums">
+                            ·{' '}
+                            {language === 'en'
+                              ? 'Updated'
+                              : language === 'fr'
+                                ? 'Mis à jour'
+                                : 'Atualizado'}{' '}
+                            {new Date(kpiLastRefreshedAtMs).toLocaleTimeString(numberLocale, {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
+                      </div>
                       <h2 className="text-lg font-extrabold text-[#0B2545] mt-0.5">
                         {t.adminPanel.overviewTitle}
                       </h2>
@@ -1106,7 +1346,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                         <span>{t.ext.partnersAdmin.sectionTitle}</span>
                       </button>
                       <button
-                        onClick={refreshLiveCounts}
+                        onClick={() => {
+                          setKpiLastRefreshedAtMs(Date.now());
+                          void refreshLiveCounts();
+                        }}
                         className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-[#0B2545] hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
@@ -1124,6 +1367,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       <span className="text-2xl font-extrabold text-emerald-700 tabular-nums mt-1 block">
                         {verifiedCount}
                       </span>
+                      <span className="text-[10px] text-slate-500 mt-1.5 block truncate">
+                        {language === 'en' ? 'Source' : 'Fonte'}: /entities (badge ativo)
+                      </span>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
                       <span className="text-[11px] font-semibold text-slate-500 block">
@@ -1132,6 +1378,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       <span className="text-2xl font-extrabold text-[#0B2545] tabular-nums mt-1 block">
                         {entities.length}
                       </span>
+                      <span className="text-[10px] text-slate-500 mt-1.5 block truncate">
+                        {language === 'en' ? 'Source' : 'Fonte'}: /entities
+                      </span>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
                       <span className="text-[11px] font-semibold text-slate-500 block">
@@ -1139,6 +1388,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       </span>
                       <span className="text-2xl font-extrabold text-[#EA580C] tabular-nums mt-1 block">
                         {verificationItems.length}
+                      </span>
+                      <span className="text-[10px] text-slate-500 mt-1.5 block truncate">
+                        {language === 'en' ? 'Source' : 'Fonte'}: /entities (pendentes)
                       </span>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
@@ -1151,6 +1403,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       <span className="text-[11px] font-semibold text-slate-500 tabular-nums mt-0.5 block">
                         {totalTouristVisits} {t.ext.adminPanel.totalTouristVisitsSuffix}
                       </span>
+                      <span className="text-[10px] text-slate-500 mt-1 block truncate">
+                        {language === 'en' ? 'Source' : 'Fonte'}: /tourists
+                      </span>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
                       <span className="text-[11px] font-semibold text-slate-500 block">
@@ -1159,8 +1414,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       <span className="text-2xl font-extrabold text-amber-700 tabular-nums mt-1 block">
                         {openModerationCount}
                       </span>
+                      <span className="text-[10px] text-slate-500 mt-1.5 block truncate">
+                        {language === 'en' ? 'Source' : 'Fonte'}: /moderationReports
+                      </span>
                     </div>
                   </div>
+
+                  {/* Fase 3 - Bloco 1: Painel Executivo Mensal (statsMonthly) */}
+                  <AdminExecutiveSummaryCard
+                    language={language}
+                    isLevel1Or2={isLevel1Or2}
+                    selectedPeriod={selectedStatsPeriod}
+                    availablePeriods={availableStatsPeriods}
+                    onSelectPeriod={(pk) => setSelectedStatsPeriod(pk)}
+                    currentStats={currentStatsMonthly}
+                    previousStats={previousStatsMonthly}
+                    loading={statsMonthlyLoading}
+                    onRefresh={() => setStatsMonthlyReloadNonce((n) => n + 1)}
+                    onJumpToStatsMonthly={jumpToStatsMonthly}
+                  />
+
+                  {/* Fase 3 - Bloco 2: Nacionalidade (limiar >= 3) e Categoria */}
+                  <AdminNationalityCategoryPanel
+                    language={language}
+                    isLevel1Or2={isLevel1Or2}
+                    selectedPeriod={selectedStatsPeriod}
+                    statsMonthly={currentStatsMonthly}
+                    loading={statsMonthlyLoading}
+                    onJumpToStatsMonthly={jumpToStatsMonthly}
+                  />
 
                   {/* Category Breakdown */}
                   <div>
@@ -1341,6 +1623,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     alerts={autoAlerts}
                     onJumpToEntity={jumpToEntityById}
                     onJumpToReport={jumpToReportById}
+                    expiredReconcilePendingCount={isLevel1Or2 ? expiredReconcileCandidates.length : 0}
+                    onOpenExpiredReconciliationPreview={
+                      isLevel1Or2 ? () => setExpiredPreviewModalOpen(true) : undefined
+                    }
                   />
 
                   {/* Real Temporal Evolution Chart (Firestore Timestamps, Week/Month) */}
@@ -1356,6 +1642,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     entities={entities}
                     sosAlerts={sosAlerts}
                     moderationReports={moderationReports}
+                    searchCountsByProvince={searchCountsByProvince}
+                    searchDataLoaded={searchDataLoaded}
+                    isLevel1Or2={isLevel1Or2}
+                    selectedPeriod={selectedStatsPeriod}
+                    availablePeriods={availableStatsPeriods}
+                    onSelectPeriod={(pk) => setSelectedStatsPeriod(pk)}
+                    statsMonthly={currentStatsMonthly}
+                    statsMonthlyLoading={statsMonthlyLoading}
+                    onJumpToStatsMonthly={jumpToStatsMonthly}
                     onFilterEntitiesByProvince={(provId) => {
                       setActiveTab('entities');
                       setFilterProv(provId);
@@ -1507,19 +1802,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                                       ? t.adminPanel.blockedStatus
                                       : t.adminPanel.activeStatus}
                                   </span>
-                                  {member.level <= 2 && (
-                                    <span
-                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                        member.twoFactorEnabled
-                                          ? 'bg-emerald-100 text-emerald-800'
-                                          : 'bg-amber-100 text-amber-800'
-                                      }`}
-                                    >
-                                      {member.twoFactorEnabled
-                                        ? t.ext.adminPanel.twoFactorActiveBadge
-                                        : t.ext.adminPanel.twoFactorPendingBadge}
-                                    </span>
-                                  )}
                                 </div>
                                 <div className="text-slate-500 mt-0.5 tabular-nums">
                                   {member.email} · {t.ext.adminPanel.levelWord} {member.level} ·{' '}
@@ -1549,24 +1831,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                                   <option value={2}>{t.ext.adminPanel.levelWord} 2</option>
                                   <option value={3}>{t.ext.adminPanel.levelWord} 3</option>
                                 </select>
-
-                                {!isSelf && member.level <= 2 && member.twoFactorEnabled && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        await resetMemberTwoFactor(member.uid);
-                                        showToast(t.ext.adminPanel.twoFactorResetToast);
-                                      } catch (err) {
-                                        showErr(err);
-                                      }
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0B2545] font-bold flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>{t.ext.adminPanel.resetTwoFactorBtn}</span>
-                                  </button>
-                                )}
 
                                 {!isSelf && (
                                   <button
@@ -1785,6 +2049,153 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-[#0B2545] font-medium">
                   {t.adminPanel.noContractsNote}
                 </div>
+
+                {/* Fase 3 · Bloco 3: Entity Onboarding Applications */}
+                <AdminEntityApplicationsSection
+                  refreshSignal={applicationsRefreshSignal}
+                  onToast={(msg) => showToast(msg)}
+                  onError={(msg) => showErr(msg)}
+                  onAcceptForInvite={(app) => {
+                    setPendingApplication(app);
+                    setEntName(app.entityName);
+                    setEntCategory(app.category as CategorySlug);
+                    setEntProvince(app.provinceId);
+                    setEntMunicipality(app.municipality);
+                    setEntContactPhone(app.contactPhone);
+                    setEntEmail(app.contactEmail);
+                    setCreateAccessMode('invite');
+                    showToast(
+                      language === 'en'
+                        ? `Application pre-filled for "${app.entityName}". Review GPS/photo and submit to create invite.`
+                        : language === 'fr'
+                          ? `Candidature pré-remplie pour « ${app.entityName} ». Vérifiez le GPS/photo puis créez l’invitation.`
+                          : `Candidatura pré-preenchida para "${app.entityName}". Confirme GPS/foto e submeta para gerar o convite.`
+                    );
+                    const el = document.getElementById('admin-create-entity-anchor');
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                />
+
+                <div id="admin-create-entity-anchor" />
+
+                {pendingApplication && (
+                  <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+                    <div>
+                      <strong className="block">
+                        {language === 'en'
+                          ? `Approving application: ${pendingApplication.entityName}`
+                          : language === 'fr'
+                            ? `Approbation de la candidature : ${pendingApplication.entityName}`
+                            : `A aprovar candidatura: ${pendingApplication.entityName}`}
+                      </strong>
+                      <span className="text-[11px] text-emerald-800">
+                        {language === 'en'
+                          ? 'It will only be marked as approved once the 72h invite is successfully created below.'
+                          : language === 'fr'
+                            ? 'Elle sera marquée approuvée uniquement après la création de l’invitation 72h ci-dessous.'
+                            : 'Só será marcada como aprovada quando o convite de uso único (72h) for criado abaixo.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingApplication(null)}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-emerald-300 text-emerald-900 font-bold hover:bg-emerald-100 cursor-pointer"
+                    >
+                      {language === 'en' ? 'Cancel link' : language === 'fr' ? 'Annuler le lien' : 'Cancelar ligação'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Copyable 72h Single-Use Entity Invite Handoff Card */}
+                {createdInviteHandoff && (
+                  <div className="bg-blue-50 border-2 border-blue-300 rounded-2xl p-5 shadow-sm space-y-4 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-blue-900">
+                          <CheckCircle2 className="w-4 h-4 text-blue-700" />
+                          <span>
+                            {language === 'en'
+                              ? 'Entity created & 72h invite link ready'
+                              : language === 'fr'
+                                ? 'Entité créée & lien d’invitation 72h prêt'
+                                : 'Entidade criada & convite de uso único (72h) pronto'}
+                          </span>
+                        </span>
+                        <h3 className="text-base font-extrabold text-[#0B2545] mt-1">
+                          {createdInviteHandoff.entityName}
+                        </h3>
+                        <p className="text-slate-700 mt-0.5">
+                          {language === 'en'
+                            ? 'Share this single-use link directly with the owner. Email verification is strictly required before account linking.'
+                            : language === 'fr'
+                              ? 'Partagez ce lien à usage unique avec le propriétaire. La vérification de l’e-mail est obligatoire avant l’association.'
+                              : 'Envia este link de uso único ao proprietário. A conta só fica vinculada após confirmação obrigatória do e-mail.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(createdInviteHandoff.inviteUrl, 'inviteUrl')
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {copiedField === 'inviteUrl' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{t.ext.adminPanel.handoffCopiedBadge}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>
+                                {language === 'en'
+                                  ? 'Copy invite link'
+                                  : language === 'fr'
+                                    ? 'Copier le lien'
+                                    : 'Copiar link de convite'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatedInviteHandoff(null)}
+                          className="p-2 rounded-xl bg-white border border-blue-200 text-slate-600 hover:text-slate-900 font-bold cursor-pointer"
+                          aria-label={t.common.close}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="p-3 rounded-xl bg-white border border-blue-200 md:col-span-2 min-w-0">
+                        <span className="block text-[10px] font-bold uppercase text-slate-500">
+                          {language === 'en'
+                            ? 'Single-use URL (not stored in plain text)'
+                            : language === 'fr'
+                              ? 'Lien à usage unique (non stocké en clair)'
+                              : 'Link de uso único (não guardado em texto simples)'}
+                        </span>
+                        <span className="font-mono font-bold text-[#0B2545] block break-all mt-0.5">
+                          {createdInviteHandoff.inviteUrl}
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-white border border-blue-200 min-w-0">
+                        <span className="block text-[10px] font-bold uppercase text-slate-500">
+                          {t.ext.adminPanel.handoffEmailLabel}
+                        </span>
+                        <span className="font-mono font-bold text-[#0B2545] block truncate mt-0.5">
+                          {createdInviteHandoff.email}
+                        </span>
+                        <span className="block text-[11px] font-semibold text-blue-700 mt-1">
+                          {formatInviteRemainingTime(createdInviteHandoff.expiresAtMs, language)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Copyable Access Handoff Card after Entity Creation */}
                 {createdHandoff && (
@@ -2111,53 +2522,116 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       </div>
                     </div>
 
-                    {/* Linked Entity Account Credentials */}
+                    {/* Linked Entity Account Mode: 72h Invite (recommended) vs Initial Password (legacy) */}
                     <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
-                      <h3 className="font-extrabold text-[#0B2545] flex items-center gap-2">
-                        <KeyRound className="w-4 h-4 text-[#EA580C]" />
-                        <span>{t.ext.adminPanel.entityLoginSectionTitle}</span>
-                      </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1">
-                            {t.ext.adminPanel.entityLoginEmailLabel}
-                          </label>
-                          <div className="relative">
-                            <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                            <input
-                              type="email"
-                              required
-                              value={entEmail}
-                              onChange={(e) => setEntEmail(e.target.value)}
-                              placeholder={t.ext.adminPanel.entityEmailPlaceholder}
-                              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1">
-                            {t.ext.adminPanel.initialPasswordLabel}
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              required
-                              minLength={6}
-                              value={entPassword}
-                              onChange={(e) => setEntPassword(e.target.value)}
-                              placeholder="Min. 6 chars"
-                              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
-                            />
-                            <button
-                              type="button"
-                              onClick={generateInitialPassword}
-                              className="px-3 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              {t.ext.adminPanel.generatePasswordBtn}
-                            </button>
-                          </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-extrabold text-[#0B2545] flex items-center gap-2">
+                          <KeyRound className="w-4 h-4 text-[#EA580C]" />
+                          <span>{t.ext.adminPanel.entityLoginSectionTitle}</span>
+                        </h3>
+                        <div className="inline-flex rounded-xl border border-amber-300 bg-white p-0.5 text-[11px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => setCreateAccessMode('invite')}
+                            className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                              createAccessMode === 'invite'
+                                ? 'bg-[#0B2545] text-white'
+                                : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {language === 'en'
+                              ? 'Invite link (72h — recommended)'
+                              : language === 'fr'
+                                ? 'Lien d’invitation (72h — recommandé)'
+                                : 'Convite por link (72h — recomendado)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCreateAccessMode('password')}
+                            className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                              createAccessMode === 'password'
+                                ? 'bg-[#0B2545] text-white'
+                                : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {language === 'en'
+                              ? 'Initial password (legacy)'
+                              : language === 'fr'
+                                ? 'Mot de passe initial'
+                                : 'Password inicial (modo atual)'}
+                          </button>
                         </div>
                       </div>
+
+                      {createAccessMode === 'invite' ? (
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              {t.ext.adminPanel.entityLoginEmailLabel}
+                            </label>
+                            <div className="relative">
+                              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                              <input
+                                type="email"
+                                required
+                                value={entEmail}
+                                onChange={(e) => setEntEmail(e.target.value)}
+                                placeholder={t.ext.adminPanel.entityEmailPlaceholder}
+                                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-[11px] text-amber-950 font-medium">
+                            {language === 'en'
+                              ? 'Generates a 256-bit single-use link valid for 72h (only the SHA-256 hash is stored in Firestore). The owner must verify their email before linking completes.'
+                              : language === 'fr'
+                                ? 'Génère un lien à usage unique de 256 bits valide 72h (seul le hash SHA-256 est stocké). Le propriétaire doit confirmer son e-mail avant l’association.'
+                                : 'Gera um link de uso único de 256 bits válido por 72h (só o hash SHA-256 fica no Firestore). O proprietário precisa de confirmar o e-mail antes do vínculo concluir.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              {t.ext.adminPanel.entityLoginEmailLabel}
+                            </label>
+                            <div className="relative">
+                              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                              <input
+                                type="email"
+                                required
+                                value={entEmail}
+                                onChange={(e) => setEntEmail(e.target.value)}
+                                placeholder={t.ext.adminPanel.entityEmailPlaceholder}
+                                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              {t.ext.adminPanel.initialPasswordLabel}
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                required
+                                minLength={6}
+                                value={entPassword}
+                                onChange={(e) => setEntPassword(e.target.value)}
+                                placeholder="Min. 6 chars"
+                                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={generateInitialPassword}
+                                className="px-3 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                {t.ext.adminPanel.generatePasswordBtn}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* All 3 Phase-1 / Phase-8 GPS Marking Methods + Pending Gate */}
@@ -2346,6 +2820,247 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   </div>
                 )}
 
+                {/* Convites de Entidade (72h, uso único, revogação) */}
+                {isLevel1Or2 && entityInvites.length > 0 && (
+                  <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-extrabold text-[#0B2545] flex items-center gap-2">
+                        <Mail className="w-4 h-4 text-[#EA580C]" />
+                        <span>
+                          {language === 'en'
+                            ? `Entity Invites (${entityInvites.length})`
+                            : language === 'fr'
+                              ? `Invitations d’entités (${entityInvites.length})`
+                              : `Convites de Entidade (${entityInvites.length})`}
+                        </span>
+                      </h3>
+                    </div>
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {entityInvites.map((inv) => {
+                        const effStatus = resolveInviteEffectiveStatus(inv);
+                        const statusStyle =
+                          effStatus === 'pending'
+                            ? 'bg-blue-100 text-blue-900 border-blue-200'
+                            : effStatus === 'used'
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+                              : effStatus === 'revoked'
+                                ? 'bg-rose-100 text-rose-900 border-rose-200'
+                                : 'bg-slate-200 text-slate-700 border-slate-300';
+                        const statusText =
+                          effStatus === 'pending'
+                            ? language === 'en'
+                              ? 'Pending'
+                              : language === 'fr'
+                                ? 'En attente'
+                                : 'Pendente'
+                            : effStatus === 'used'
+                              ? language === 'en'
+                                ? 'Used'
+                                : language === 'fr'
+                                  ? 'Utilisé'
+                                  : 'Utilizado'
+                              : effStatus === 'revoked'
+                                ? language === 'en'
+                                  ? 'Revoked'
+                                  : language === 'fr'
+                                    ? 'Révoqué'
+                                    : 'Revogado'
+                                : language === 'en'
+                                  ? 'Expired'
+                                  : language === 'fr'
+                                    ? 'Expiré'
+                                    : 'Expirado';
+                        return (
+                          <div
+                            key={inv.id}
+                            className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong className="text-[#0B2545]">{inv.entityName}</strong>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${statusStyle}`}
+                                >
+                                  {statusText}
+                                </span>
+                              </div>
+                              <div className="text-slate-600 font-mono text-[11px] truncate">
+                                {inv.email}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                                {effStatus === 'pending'
+                                  ? formatInviteRemainingTime(inv.expiresAtMs, language)
+                                  : effStatus === 'used' && inv.usedAtMs
+                                    ? new Date(inv.usedAtMs).toLocaleDateString(numberLocale)
+                                    : ''}
+                              </span>
+                              {effStatus === 'pending' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await revokeEntityInvite(inv.id);
+                                      showToast(t.ext.adminPanel.inviteRevokedToast);
+                                    } catch (err) {
+                                      showErr(err);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                                >
+                                  {language === 'en'
+                                    ? 'Revoke'
+                                    : language === 'fr'
+                                      ? 'Révoquer'
+                                      : 'Revogar'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Etapa D — Migração segura (Prévia obrigatória antes de gravar entityStatus) */}
+                {isLevel1Or2 && (
+                  <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-[#0B2545] flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-[#0B2545]" />
+                          <span>
+                            {language === 'en'
+                              ? 'Safe migration preview (entityStatus)'
+                              : language === 'fr'
+                                ? 'Aperçu de migration sûre (entityStatus)'
+                                : 'Prévia de migração segura (entityStatus)'}
+                          </span>
+                        </h3>
+                        <p className="text-slate-600 mt-0.5">
+                          {entityStatusMigrationPreview.pendingMigration === 0
+                            ? language === 'en'
+                              ? `All ${entityStatusMigrationPreview.total} loaded entities already have a consolidated status.`
+                              : language === 'fr'
+                                ? `Les ${entityStatusMigrationPreview.total} entités chargées ont déjà un statut consolidé.`
+                                : `Todas as ${entityStatusMigrationPreview.total} entidades carregadas já têm o estado unificado preenchido.`
+                            : language === 'en'
+                              ? `${entityStatusMigrationPreview.pendingMigration} of ${entityStatusMigrationPreview.total} entities pending backfill. No data is modified until you confirm.`
+                              : language === 'fr'
+                                ? `${entityStatusMigrationPreview.pendingMigration} sur ${entityStatusMigrationPreview.total} entités en attente. Aucune écriture avant confirmation.`
+                                : `${entityStatusMigrationPreview.pendingMigration} de ${entityStatusMigrationPreview.total} entidades por migrar. Nada é gravado até confirmares explicitamente.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMigrationPreview((prev) => !prev)}
+                        className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B2545] font-bold cursor-pointer"
+                      >
+                        {showMigrationPreview
+                          ? language === 'en'
+                            ? 'Hide preview'
+                            : language === 'fr'
+                              ? 'Masquer l’aperçu'
+                              : 'Ocultar prévia'
+                          : language === 'en'
+                            ? 'Inspect preview'
+                            : language === 'fr'
+                              ? 'Voir l’aperçu'
+                              : 'Ver prévia por estado'}
+                      </button>
+                    </div>
+
+                    {showMigrationPreview && (
+                      <div className="space-y-3 pt-2 border-t border-slate-100">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                          {ENTITY_LIFECYCLE_STATES.map((st) => (
+                            <div
+                              key={st}
+                              className={`p-2.5 rounded-xl border ${getEntityStatusBadgeClasses(st)}`}
+                            >
+                              <span className="block text-[10px] font-bold uppercase truncate">
+                                {getEntityStatusLabel(st, language)}
+                              </span>
+                              <span className="text-lg font-extrabold tabular-nums">
+                                {entityStatusMigrationPreview.countsByState[st]}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {entityStatusMigrationPreview.items.length > 0 && (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto bg-slate-50 rounded-xl p-3 border border-slate-200">
+                            {entityStatusMigrationPreview.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-b border-slate-200/70 last:border-b-0 pb-1.5 last:pb-0"
+                              >
+                                <div className="min-w-0">
+                                  <strong className="text-[#0B2545]">{item.name}</strong>
+                                  <span className="text-slate-500 ml-2">{item.legacySummary}</span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${getEntityStatusBadgeClasses(item.nextStatus)}`}
+                                >
+                                  → {getEntityStatusLabel(item.nextStatus, language)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {entityStatusMigrationPreview.pendingMigration > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-600">
+                              {language === 'en'
+                                ? 'Preserves all legacy fields (isActive, badgeStatus, verificationStage). Writes audit log.'
+                                : language === 'fr'
+                                  ? 'Préserve tous les champs existants. Enregistre dans le journal d’audit.'
+                                  : 'Preserva todos os campos atuais (isActive, badgeStatus, verificationStage) e regista em auditoria.'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={migratingStatuses}
+                              onClick={async () => {
+                                setMigratingStatuses(true);
+                                try {
+                                  const res = await backfillEntityStatuses();
+                                  showToast(
+                                    language === 'en'
+                                      ? `Migration complete: ${res.updatedCount} entities updated.`
+                                      : language === 'fr'
+                                        ? `Migration terminée : ${res.updatedCount} entités mises à jour.`
+                                        : `Migração concluída: ${res.updatedCount} entidades atualizadas com segurança.`
+                                  );
+                                } catch (err) {
+                                  showErr(err);
+                                } finally {
+                                  setMigratingStatuses(false);
+                                }
+                              }}
+                              className="px-4 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133E87] text-white font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              {migratingStatuses
+                                ? language === 'en'
+                                  ? 'Applying migration...'
+                                  : language === 'fr'
+                                    ? 'Migration en cours...'
+                                    : 'A aplicar migração...'
+                                : language === 'en'
+                                  ? `Confirm migration (${entityStatusMigrationPreview.pendingMigration})`
+                                  : language === 'fr'
+                                    ? `Confirmer la migration (${entityStatusMigrationPreview.pendingMigration})`
+                                    : `Confirmar migração (${entityStatusMigrationPreview.pendingMigration})`}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Entity Filter, Bulk Selection Bar & List */}
                 <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2479,7 +3194,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
                     <div className="relative">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
@@ -2511,6 +3226,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       {categories.map((c) => (
                         <option key={c.slug} value={c.slug}>
                           {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={filterEntityStatus}
+                      onChange={(e) =>
+                        setFilterEntityStatus(e.target.value as '' | EntityLifecycleStatus)
+                      }
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold text-[#0B2545]"
+                    >
+                      <option value="">
+                        {language === 'en'
+                          ? 'All statuses'
+                          : language === 'fr'
+                            ? 'Tous les statuts'
+                            : 'Todos os estados'}
+                      </option>
+                      {ENTITY_LIFECYCLE_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {getEntityStatusLabel(st, language)}
                         </option>
                       ))}
                     </select>
@@ -2633,6 +3368,46 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                                       ? t.adminPanel.activeStateLabel
                                       : t.adminPanel.inactiveStateLabel}
                                   </span>
+                                  {(() => {
+                                    const lifecycleStatus = resolveEntityLifecycleStatus(ent);
+                                    const comp = evaluateEntityComplianceCompleteness(ent);
+                                    const alvExp = evaluateAlvaraExpiry(ent);
+                                    return (
+                                      <>
+                                        <span
+                                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getEntityStatusBadgeClasses(lifecycleStatus)}`}
+                                        >
+                                          {getEntityStatusLabel(lifecycleStatus, language)}
+                                        </span>
+                                        {!comp.isComplete && (
+                                          <span className="px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-bold">
+                                            {language === 'en'
+                                              ? 'Pending fiscal/license data'
+                                              : language === 'fr'
+                                                ? 'Données fiscales à compléter'
+                                                : 'Pendência fiscal/documental'}
+                                          </span>
+                                        )}
+                                        {alvExp && (
+                                          <span
+                                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                              alvExp.tier === 'expired'
+                                                ? 'bg-rose-700 text-white'
+                                                : alvExp.tier === 'd7'
+                                                  ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                                  : 'bg-orange-100 text-orange-800 border border-orange-300'
+                                            }`}
+                                          >
+                                            {alvExp.tier === 'expired'
+                                              ? language === 'en'
+                                                ? 'License expired'
+                                                : 'Alvará expirado'
+                                              : `Alvará ≤${alvExp.tier === 'd7' ? '7' : alvExp.tier === 'd15' ? '15' : '30'}d`}
+                                          </span>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                                 <div className="text-slate-600 mt-1">
                                   {ent.municipality || '—'} · {ent.referencePoint || '—'}
@@ -2683,12 +3458,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                                       {trust.totalScore}
                                     </span>
                                     <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
-                                      {trust.dataPillarsCount}/3
+                                      {trust.dataPillarsCount}/{trust.totalAvailablePillars}
                                     </span>
                                     {trust.penalties.appliedPenaltyPoints > 0 && (
                                       <span className="text-[10px] font-bold text-rose-600 tabular-nums">
                                         -{trust.penalties.appliedPenaltyPoints}
                                       </span>
+                                    )}
+                                    {trust.integrityAlerts.flaggedNonExistentReviewsCount > 0 && (
+                                      <AlertTriangle
+                                        className="w-3.5 h-3.5 text-rose-600 shrink-0"
+                                        aria-label="placeActuallyExisted=false"
+                                      />
                                     )}
                                   </button>
                                 )}
@@ -2713,6 +3494,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                             {/* Level 1 & 2 Direct Edit, Delete, Badge & Activation Controls */}
                             {isLevel1Or2 && (
                               <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setComplianceModalEntity(ent)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-[#0B2545] text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  <span>
+                                    {language === 'en'
+                                      ? 'Fiscal & License'
+                                      : language === 'fr'
+                                        ? 'Fiscal & Licence'
+                                        : 'Fiscal / Alvará'}
+                                  </span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3050,14 +3845,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                             <input
                               type="text"
                               value={noteVal}
+                              required={currentStage === 'rejected'}
                               onChange={(e) =>
                                 setVerifNoteDrafts({
                                   ...verifNoteDrafts,
                                   [ent.id]: e.target.value,
                                 })
                               }
-                              placeholder={t.adminPanel.verificationNotePlaceholder}
-                              className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                              placeholder={
+                                currentStage === 'rejected'
+                                  ? language === 'en'
+                                    ? 'Mandatory rejection reason (shown to entity)'
+                                    : language === 'fr'
+                                      ? 'Motif de rejet obligatoire (affiché à l’entité)'
+                                      : 'Motivo obrigatório da rejeição (visível para a entidade)'
+                                  : t.adminPanel.verificationNotePlaceholder
+                              }
+                              className={`sm:col-span-2 px-3 py-2 rounded-xl border bg-white ${
+                                currentStage === 'rejected'
+                                  ? 'border-rose-300 focus:border-rose-500'
+                                  : 'border-slate-200'
+                              }`}
                             />
 
                             <button
@@ -3410,6 +4218,107 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     itemLabel="denúncias"
                   />
                 </div>
+
+                {/* Fase 2 (Dados): Verificação de existência e duração em avaliações reais */}
+                <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4 text-xs">
+                  {(() => {
+                    const flaggedNonExistent = reviewsList.filter(
+                      (r) => r.placeActuallyExisted === false
+                    );
+                    const sortedReviews = [...reviewsList].sort((a, b) => {
+                      const aFlag = a.placeActuallyExisted === false ? 1 : 0;
+                      const bFlag = b.placeActuallyExisted === false ? 1 : 0;
+                      if (aFlag !== bFlag) return bFlag - aFlag;
+                      return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+                    });
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-base font-extrabold text-[#0B2545]">
+                              Avaliações verificadas — controlo de existência
+                            </h3>
+                            <p className="text-slate-500 mt-0.5">
+                              Avaliações em que o turista respondeu se o local existia efetivamente e quantas noites permaneceu.
+                            </p>
+                          </div>
+                          {flaggedNonExistent.length > 0 ? (
+                            <span className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 font-extrabold inline-flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>
+                                {flaggedNonExistent.length}{' '}
+                                {flaggedNonExistent.length === 1
+                                  ? 'alerta de local inexistente'
+                                  : 'alertas de local inexistente'}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                              Sem alertas de local inexistente
+                            </span>
+                          )}
+                        </div>
+
+                        {sortedReviews.length === 0 ? (
+                          <p className="text-slate-500">Ainda não existem avaliações registadas.</p>
+                        ) : (
+                          <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                            {sortedReviews.slice(0, 30).map((rev) => {
+                              const isFlagged = rev.placeActuallyExisted === false;
+                              return (
+                                <div
+                                  key={rev.id}
+                                  className={`p-3.5 rounded-xl border space-y-1.5 ${
+                                    isFlagged
+                                      ? 'bg-rose-50 border-rose-300'
+                                      : 'bg-slate-50 border-slate-200'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                      <strong className="text-[#0B2545] truncate">
+                                        {rev.entityName}
+                                      </strong>
+                                      <span className="text-slate-500">
+                                        · {formatAnonymizedName(rev.touristName, language) || 'Turista'}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {isFlagged && (
+                                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-extrabold text-[10px] inline-flex items-center gap-1">
+                                          <AlertTriangle className="w-3 h-3" />
+                                          <span>Local não existia</span>
+                                        </span>
+                                      )}
+                                      {rev.placeActuallyExisted === true && (
+                                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                                          Existência confirmada
+                                        </span>
+                                      )}
+                                      {rev.nightsStayed && (
+                                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[#0B2545] font-semibold text-[10px]">
+                                          {getNightsStayedLabel(rev.nightsStayed, language)}
+                                        </span>
+                                      )}
+                                      <span className="font-bold text-amber-700 tabular-nums">
+                                        {rev.rating}/5
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {rev.comment && (
+                                    <p className="text-slate-700 break-words">
+                                      <AutoTranslatedText text={rev.comment} showOriginalToggle />
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
               </div>
             )}
 
@@ -3523,6 +4432,33 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     setErrorBanner(msg);
                   }}
                 />
+
+                {/* Fase 2 (Dados) - Ponto 2: Fecho Mensal das Entidades (exclusivo Nível 1/2) */}
+                {isLevel1Or2 && (
+                  <AdminMonthlyClosingsSection
+                    entities={entities}
+                    language={language}
+                    onJumpToEntity={jumpToEntityById}
+                    onToast={(msg) => showToast(msg)}
+                    onError={(err) => showErr(err)}
+                  />
+                )}
+
+                {/* Fase 2 (Dados) - Ponto 3: Agregados Mensais statsMonthly (exclusivo Nível 1/2) */}
+                {isLevel1Or2 && (
+                  <div id="admin-stats-monthly-section">
+                    <AdminStatsMonthlySection
+                      entities={entities}
+                      language={language}
+                      onToast={(msg) => showToast(msg)}
+                      onError={(err) => showErr(err)}
+                      onSnapshotSaved={(saved) => {
+                        setSelectedStatsPeriod(saved.periodKey);
+                        setStatsMonthlyReloadNonce((n) => n + 1);
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4403,7 +5339,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   {t.ext.adminPanel.touristQuickViewTitle}
                 </div>
                 <h3 className="text-base font-extrabold mt-0.5">
-                  {selectedTourist.fullName || selectedTourist.uid}
+                  {formatAnonymizedName(selectedTourist.fullName, language) || selectedTourist.uid}
                 </h3>
               </div>
               <button
@@ -4416,47 +5352,113 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               </button>
             </div>
             <div className="p-5 space-y-2.5">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristVisitsLabel}</div>
-                  <div className="text-lg font-extrabold text-[#0B2545] tabular-nums mt-0.5">
-                    {selectedTourist.visitsCount ?? 0}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristCountryLabel}</div>
-                  <div className="font-bold text-[#0B2545] mt-1">
-                    {selectedTourist.country || '—'}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristLanguageLabel}</div>
-                  <div className="font-bold text-[#0B2545] uppercase mt-1">
-                    {selectedTourist.preferredLanguage || '—'}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristGpsSharingLabel}</div>
-                  <div className="font-bold text-[#0B2545] mt-1">
-                    {selectedTourist.gpsSharingEnabled ? 'Ativo' : 'Desativado'}
-                  </div>
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                <div>
-                  <span className="text-slate-500">UID:</span>{' '}
-                  <span className="font-mono text-[11px] text-[#0B2545]">{selectedTourist.uid}</span>
-                </div>
-                <div>
-                  <span className="text-slate-500">{t.ext.adminPanel.touristCreatedLabel}:</span>{' '}
-                  <span className="font-semibold text-[#0B2545]">
-                    {formatTimestamp(selectedTourist.createdAt, numberLocale)}
-                  </span>
-                </div>
-              </div>
-              <p className="text-[10px] text-slate-500">
-                {t.ext.adminPanel.cmdTouristPrivacyNote}
-              </p>
+              {(() => {
+                const missing = getMissingTouristProfileFields(selectedTourist);
+                const isComplete = missing.length === 0;
+                const nationalityLabel = selectedTourist.nationality
+                  ? getNationalityLabel(
+                      selectedTourist.nationality,
+                      language,
+                      selectedTourist.nationalityOther
+                    )
+                  : null;
+                const originLabel = getOriginDisplayLabel(selectedTourist, language);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        Estado do perfil
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          isComplete
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {isComplete
+                          ? 'Completo'
+                          : `Incompleto (${missing.join(', ')})`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristVisitsLabel}</div>
+                        <div className="text-lg font-extrabold text-[#0B2545] tabular-nums mt-0.5">
+                          {selectedTourist.visitsCount ?? 0}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">Nacionalidade</div>
+                        <div className="font-bold text-[#0B2545] mt-1">
+                          {nationalityLabel || selectedTourist.country || '—'}
+                        </div>
+                        {!nationalityLabel && selectedTourist.country && (
+                          <div className="text-[9px] text-amber-700 mt-0.5">
+                            Legado (texto livre)
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">Origem</div>
+                        <div className="font-bold text-[#0B2545] mt-1">
+                          {originLabel || '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristLanguageLabel}</div>
+                        <div className="font-bold text-[#0B2545] uppercase mt-1">
+                          {selectedTourist.preferredLanguage || '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">Com quem viaja</div>
+                        <div className="font-bold text-[#0B2545] mt-1">
+                          {selectedTourist.travelCompanion
+                            ? getTravelCompanionLabel(selectedTourist.travelCompanion, language)
+                            : '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500">{t.ext.adminPanel.touristGpsSharingLabel}</div>
+                        <div className="font-bold text-[#0B2545] mt-1">
+                          {selectedTourist.gpsSharingEnabled ? 'Ativo' : 'Desativado'}
+                        </div>
+                      </div>
+                    </div>
+                    {selectedTourist.travelerType && selectedTourist.travelerType.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="text-[10px] text-slate-500 mb-1.5">Tipo de turismo</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedTourist.travelerType.map((typeSlug) => (
+                            <span
+                              key={typeSlug}
+                              className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-[#0B2545]"
+                            >
+                              {getTravelerTypeLabel(typeSlug, language)}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                      <div>
+                        <span className="text-slate-500">UID:</span>{' '}
+                        <span className="font-mono text-[11px] text-[#0B2545]">{selectedTourist.uid}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">{t.ext.adminPanel.touristCreatedLabel}:</span>{' '}
+                        <span className="font-semibold text-[#0B2545]">
+                          {formatTimestamp(selectedTourist.createdAt, numberLocale)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      {t.ext.adminPanel.cmdTouristPrivacyNote}
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -4476,6 +5478,45 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               void executeCreateEntity(overrideIds);
             } else {
               void executeUpdateEntity(overrideIds);
+            }
+          }}
+        />
+      )}
+
+      {/* Fase 1 (Confiança): Modal privado Admin L1/L2 para NIF, Alvará, dispensa justificada e capacidade */}
+      {isLevel1Or2 && (
+        <AdminComplianceModal
+          entity={complianceModalEntity}
+          onClose={() => setComplianceModalEntity(null)}
+          onSave={async (entityId, payload) => {
+            await updateEntityComplianceByAdmin(entityId, payload);
+            showToast(
+              language === 'en'
+                ? 'Private fiscal/license verification saved.'
+                : language === 'fr'
+                  ? 'Vérification fiscale/licence enregistrée.'
+                  : 'Dados fiscais/alvará guardados e registados em auditoria.'
+            );
+          }}
+        />
+      )}
+
+      {/* Fase 1 (Confiança): Prévia e confirmação manual para mover alvarás expirados para EXPIRED_DOCUMENTS */}
+      {isLevel1Or2 && (
+        <ExpiredDocumentsPreviewModal
+          isOpen={expiredPreviewModalOpen}
+          candidates={expiredReconcileCandidates}
+          onClose={() => setExpiredPreviewModalOpen(false)}
+          onConfirm={async (entityIds) => {
+            try {
+              const res = await reconcileExpiredDocuments(entityIds);
+              showToast(
+                language === 'en'
+                  ? `${res.updatedCount} entity(ies) moved to EXPIRED_DOCUMENTS (isActive preserved).`
+                  : `${res.updatedCount} entidade(s) movida(s) para EXPIRED_DOCUMENTS (isActive preservado).`
+              );
+            } catch (err) {
+              showErr(err);
             }
           }}
         />

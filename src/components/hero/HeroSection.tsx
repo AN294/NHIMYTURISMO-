@@ -112,22 +112,25 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onExploreClick }) => {
       <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center sm:text-left w-full mt-4">
         <div className="max-w-3xl">
           
-          {/* Subtle location & landmark indicator */}
-          <div className="inline-flex flex-wrap items-center justify-center sm:justify-start gap-2 min-h-[30px] px-3.5 py-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white text-xs font-semibold mb-6">
-            <span className="w-2 h-2 rounded-full bg-[#EA580C] shrink-0" />
+          {/* Editorial location & landmark kicker */}
+          <div className="inline-flex flex-wrap items-center justify-center sm:justify-start gap-2 min-h-[28px] text-xs font-semibold tracking-wide mb-5">
             <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-            <span>{t.hero[activeDestination.titleKey]}</span>
-            <span className="text-white/40">·</span>
-            <span className="text-orange-200">{t.ext.hero[activeDestination.tagKey]}</span>
+            <span className="text-white uppercase tracking-[0.12em]">
+              {t.hero[activeDestination.titleKey]}
+            </span>
+            <span className="text-white/40" aria-hidden="true">/</span>
+            <span className="text-orange-200 font-medium">
+              {t.ext.hero[activeDestination.tagKey]}
+            </span>
           </div>
 
           {/* Main Slogan (Title) */}
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.1] mb-6 text-balance">
+          <h1 className="text-4xl sm:text-5xl lg:text-[3.75rem] font-extrabold text-white tracking-[-0.025em] leading-[1.06] mb-6 text-balance">
             {t.hero.slogan}
           </h1>
 
           {/* Secondary Positioning Text */}
-          <p className="text-lg sm:text-xl lg:text-2xl text-slate-100 font-normal leading-relaxed max-w-2xl mb-8 text-balance">
+          <p className="text-lg sm:text-xl text-slate-100/95 font-normal leading-relaxed max-w-2xl mb-9 text-balance">
             {t.hero.subtext}
           </p>
 
@@ -135,22 +138,24 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onExploreClick }) => {
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-4">
             <button
               onClick={onExploreClick}
-              className="px-7 py-3.5 bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white text-base font-bold rounded-xl shadow-xl shadow-orange-600/30 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 w-fit mx-auto sm:mx-0"
+              className="px-7 py-3.5 bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white text-sm sm:text-base font-bold rounded-xl shadow-xl shadow-orange-950/30 hover:-translate-y-0.5 active:translate-y-0 transition-[transform,box-shadow] flex items-center justify-center gap-2 cursor-pointer shrink-0 w-fit mx-auto sm:mx-0 whitespace-nowrap"
             >
               <span>{t.hero.searchTab}</span>
-              <ArrowRight className="w-5 h-5" />
+              <ArrowRight className="w-4.5 h-4.5 shrink-0" />
             </button>
 
             {/* Destination Selector Tabs */}
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 p-1.5 bg-black/35 backdrop-blur-md rounded-xl border border-white/15">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1 p-1 bg-[#0B2545]/55 backdrop-blur-md rounded-xl border border-white/15">
               {DESTINATIONS.map((dest, idx) => (
                 <button
                   key={dest.id}
+                  type="button"
+                  aria-pressed={idx === activeIndex}
                   onClick={() => setActiveIndex(idx)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     idx === activeIndex
-                      ? 'bg-white text-[#0B2545] font-bold shadow-md'
-                      : 'text-white/85 hover:text-white hover:bg-white/15'
+                      ? 'bg-white text-[#0B2545] font-bold shadow-sm'
+                      : 'text-white/85 hover:text-white hover:bg-white/10'
                   }`}
                 >
                   {t.ext.hero[dest.pillKey]}

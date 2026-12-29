@@ -76,16 +76,16 @@ service cloud.firestore {
     }
 
     function isActiveAdmin() {
-      return (isAdminLevel1Or2Raw() && hasVerified2fa())
+      return isAdminLevel1Or2Raw()
         || (hasActiveAdminDoc() && getAdminLevel() == 3);
     }
 
     function isAdminLevel1() {
-      return isAdminLevel1Raw() && hasVerified2fa();
+      return isAdminLevel1Raw();
     }
 
     function isAdminLevel1Or2() {
-      return isAdminLevel1Or2Raw() && hasVerified2fa();
+      return isAdminLevel1Or2Raw();
     }
 
     function isEntityOwnerDoc(entityId) {
@@ -117,6 +117,67 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/entityStaffInvites/$(emailLower))
         && get(/databases/$(database)/documents/entityStaffInvites/$(emailLower)).data.status == 'pending'
         && get(/databases/$(database)/documents/entityStaffInvites/$(emailLower)).data.entityId == entityId;
+    }
+
+    function isValidTokenHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidEntityLifecycleStatus(status) {
+      return status is string && status in [
+        'DRAFT',
+        'PENDING_DATA',
+        'PENDING_VERIFICATION',
+        'VERIFIED',
+        'REJECTED',
+        'SUSPENDED',
+        'EXPIRED_DOCUMENTS'
+      ];
+    }
+
+    function isValidEntityInvite(data, tokenHash) {
+      return isValidTokenHash(tokenHash)
+        && data.keys().hasAll([
+          'entityId', 'entityName', 'category', 'primaryProvinceId',
+          'email', 'status', 'revoked', 'expiresAtMs', 'invitedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entityId', 'entityName', 'category', 'primaryProvinceId',
+          'email', 'status', 'revoked', 'expiresAtMs', 'invitedByUid',
+          'usedByUid', 'usedAtMs',
+          'emailDeliveryStatus', 'emailDeliveryError', 'emailSentAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 120
+        && isValidCategory(data.category)
+        && data.primaryProvinceId is string && data.primaryProvinceId.size() >= 2 && data.primaryProvinceId.size() <= 60
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.status is string && data.status in ['pending', 'used', 'revoked']
+        && data.revoked is bool
+        && data.expiresAtMs is number && data.expiresAtMs > 0
+        && data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128
+        && (!('usedByUid' in data) || (data.usedByUid is string && data.usedByUid.size() <= 128))
+        && (!('usedAtMs' in data) || (data.usedAtMs is number && data.usedAtMs >= 0))
+        && (!('emailDeliveryStatus' in data) || (data.emailDeliveryStatus is string && data.emailDeliveryStatus in ['pending', 'sent', 'failed']))
+        && (!('emailDeliveryError' in data) || (data.emailDeliveryError is string && data.emailDeliveryError.size() <= 300))
+        && (!('emailSentAtMs' in data) || (data.emailSentAtMs is number && data.emailSentAtMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidEntityInviteForClaim(tokenHash, entityId) {
+      return isValidTokenHash(tokenHash)
+        && exists(/databases/$(database)/documents/entityInvites/$(tokenHash))
+        && get(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.entityId == entityId
+        && get(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.status == 'pending'
+        && get(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.revoked == false
+        && get(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.expiresAtMs > request.time.toMillis()
+        && request.auth.token.email is string
+        && get(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.email.lower() == request.auth.token.email.lower()
+        && getAfter(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.status == 'used'
+        && getAfter(/databases/$(database)/documents/entityInvites/$(tokenHash)).data.usedByUid == request.auth.uid;
     }
 
     function isEntityPasswordResolved() {
@@ -159,15 +220,89 @@ service cloud.firestore {
     // Validation blueprint: UserAccount
     function isValidUser(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'entityId', 'mustChangePassword', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'entityId', 'mustChangePassword', 'entityInviteHash', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == userId && data.uid.size() <= 128
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.role is string && data.role in ['entity', 'entity_staff', 'tourist']
         && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
         && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && (!('entityInviteHash' in data) || isValidTokenHash(data.entityInviteHash))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityCompliance(data) {
+      return (!('nif' in data) || (data.nif is string && data.nif.size() <= 20 && (data.nif == '' || data.nif.matches('^([0-9]{10}|[0-9]{9}[A-Z]{2}[0-9]{3})$'))))
+        && (!('alvaraNumber' in data) || (data.alvaraNumber is string && data.alvaraNumber.size() <= 80))
+        && (!('alvaraExpiresAt' in data) || (data.alvaraExpiresAt is string && data.alvaraExpiresAt.size() <= 10 && (data.alvaraExpiresAt == '' || data.alvaraExpiresAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))
+        && (!('alvaraNotApplicable' in data) || data.alvaraNotApplicable is bool)
+        && (!('alvaraNotApplicableReason' in data) || (data.alvaraNotApplicableReason is string && data.alvaraNotApplicableReason.size() <= 300))
+        && (!('alvaraNotApplicableByUid' in data) || (data.alvaraNotApplicableByUid is string && data.alvaraNotApplicableByUid.size() <= 128))
+        && (!('alvaraNotApplicableAtMs' in data) || (data.alvaraNotApplicableAtMs is number && data.alvaraNotApplicableAtMs >= 0))
+        && (!('alvaraStoragePath' in data) || (data.alvaraStoragePath is string && data.alvaraStoragePath.size() <= 300 && (data.alvaraStoragePath == '' || data.alvaraStoragePath.matches('^entities/[a-zA-Z0-9_\\-]+/compliance/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_.\\-]+$'))))
+        && (!('alvaraFileName' in data) || (data.alvaraFileName is string && data.alvaraFileName.size() <= 140))
+        && (!('alvaraMimeType' in data) || (data.alvaraMimeType is string && data.alvaraMimeType.size() <= 80 && data.alvaraMimeType in ['', 'application/pdf', 'image/jpeg', 'image/png', 'image/webp']))
+        && (!('alvaraUploadedAtMs' in data) || (data.alvaraUploadedAtMs is number && data.alvaraUploadedAtMs >= 0))
+        && (!('staffCount' in data) || (data.staffCount is number && data.staffCount >= 0 && data.staffCount <= 100000))
+        && (!('capacityValue' in data) || (data.capacityValue is number && data.capacityValue >= 0 && data.capacityValue <= 100000))
+        && (!('capacityUnit' in data) || (data.capacityUnit is string && data.capacityUnit in ['quartos', 'unidades', 'mesas', 'pessoas_grupo', 'lugares', 'postos', 'leitos', 'vagas', 'cadeiras', 'macas']))
+        && (!('complianceUpdatedAtMs' in data) || (data.complianceUpdatedAtMs is number && data.complianceUpdatedAtMs >= 0))
+        && (!('lastMonthlyClosingPeriod' in data) || (data.lastMonthlyClosingPeriod is string && data.lastMonthlyClosingPeriod.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')))
+        && (!('lastMonthlyClosingSubmittedAtMs' in data) || (data.lastMonthlyClosingSubmittedAtMs is number && data.lastMonthlyClosingSubmittedAtMs >= 0));
+    }
+
+    function isValidPeriodKey(key) {
+      return key is string && key.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidEntityMonthlyClosing(data, entityId, periodKey) {
+      return data.keys().hasAll([
+          'periodKey', 'entityId', 'entityName', 'entityOwnerUid', 'category', 'primaryProvinceId',
+          'systemCompletedBookingsCount', 'systemServiceUnitsCount', 'serviceUnitType', 'systemCalculatedAtMs',
+          'declaredCompletedBookingsCount', 'declaredServiceUnitsCount', 'declaredRevenueAoa', 'declaredStaffCount',
+          'submissionWindow', 'submittedByUid', 'submittedAtMs', 'source', 'submittedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'periodKey', 'entityId', 'entityName', 'entityOwnerUid', 'category', 'primaryProvinceId',
+          'systemCompletedBookingsCount', 'systemServiceUnitsCount', 'serviceUnitType', 'systemCalculatedAtMs',
+          'declaredCompletedBookingsCount', 'declaredServiceUnitsCount', 'declaredRevenueAoa', 'declaredStaffCount',
+          'notes', 'submissionWindow', 'submittedByUid', 'submittedAtMs', 'source',
+          'adminCorrected', 'correctedCompletedBookingsCount', 'correctedServiceUnitsCount',
+          'correctedRevenueAoa', 'correctedStaffCount', 'correctionReason',
+          'correctedByUid', 'correctedByName', 'correctedAtMs', 'correctionCount', 'correctedAt',
+          'submittedAt', 'createdAt'
+        ])
+        && isValidPeriodKey(periodKey)
+        && data.periodKey == periodKey
+        && data.entityId == entityId && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 120
+        && data.entityOwnerUid is string && data.entityOwnerUid.size() >= 1 && data.entityOwnerUid.size() <= 128
+        && isValidCategory(data.category)
+        && data.primaryProvinceId is string && data.primaryProvinceId.size() >= 2 && data.primaryProvinceId.size() <= 60
+        && data.systemCompletedBookingsCount is number && data.systemCompletedBookingsCount >= 0 && data.systemCompletedBookingsCount <= 1000000
+        && data.systemServiceUnitsCount is number && data.systemServiceUnitsCount >= 0 && data.systemServiceUnitsCount <= 10000000
+        && data.serviceUnitType in ['nights', 'services']
+        && data.systemCalculatedAtMs is number && data.systemCalculatedAtMs >= 0
+        && data.declaredCompletedBookingsCount is number && data.declaredCompletedBookingsCount >= 0 && data.declaredCompletedBookingsCount <= 1000000
+        && data.declaredServiceUnitsCount is number && data.declaredServiceUnitsCount >= 0 && data.declaredServiceUnitsCount <= 10000000
+        && data.declaredRevenueAoa is number && data.declaredRevenueAoa >= 0 && data.declaredRevenueAoa <= 1000000000000
+        && data.declaredStaffCount is number && data.declaredStaffCount >= 0 && data.declaredStaffCount <= 100000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.submissionWindow in ['on_time', 'overdue']
+        && data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128
+        && data.submittedAtMs is number && data.submittedAtMs >= 0
+        && data.source == 'entity_self_declared'
+        && (!('adminCorrected' in data) || data.adminCorrected is bool)
+        && (!('correctedCompletedBookingsCount' in data) || (data.correctedCompletedBookingsCount is number && data.correctedCompletedBookingsCount >= 0 && data.correctedCompletedBookingsCount <= 1000000))
+        && (!('correctedServiceUnitsCount' in data) || (data.correctedServiceUnitsCount is number && data.correctedServiceUnitsCount >= 0 && data.correctedServiceUnitsCount <= 10000000))
+        && (!('correctedRevenueAoa' in data) || (data.correctedRevenueAoa is number && data.correctedRevenueAoa >= 0 && data.correctedRevenueAoa <= 1000000000000))
+        && (!('correctedStaffCount' in data) || (data.correctedStaffCount is number && data.correctedStaffCount >= 0 && data.correctedStaffCount <= 100000))
+        && (!('correctionReason' in data) || (data.correctionReason is string && data.correctionReason.size() >= 10 && data.correctionReason.size() <= 500))
+        && (!('correctedByUid' in data) || (data.correctedByUid is string && data.correctedByUid.size() >= 1 && data.correctedByUid.size() <= 128))
+        && (!('correctedByName' in data) || (data.correctedByName is string && data.correctedByName.size() >= 1 && data.correctedByName.size() <= 120))
+        && (!('correctedAtMs' in data) || (data.correctedAtMs is number && data.correctedAtMs >= 0))
+        && (!('correctionCount' in data) || (data.correctionCount is number && data.correctionCount >= 1 && data.correctionCount <= 1000));
     }
 
     // Validation blueprint: EntityProfile
@@ -189,6 +324,11 @@ service cloud.firestore {
           'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
           'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
           'isActive', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin', 'verificationStage', 'verificationNote',
+          'entityStatus', 'entityStatusUpdatedAt', 'rejectionReason', 'rejectedAtMs', 'entityInviteHash',
+          'nif', 'alvaraNumber', 'alvaraExpiresAt', 'alvaraNotApplicable', 'alvaraNotApplicableReason',
+          'alvaraNotApplicableByUid', 'alvaraNotApplicableAtMs', 'alvaraStoragePath', 'alvaraFileName',
+          'alvaraMimeType', 'alvaraUploadedAtMs', 'staffCount', 'capacityValue', 'capacityUnit',
+          'complianceUpdatedAtMs', 'lastMonthlyClosingPeriod', 'lastMonthlyClosingSubmittedAtMs',
           'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
           'responseCount', 'totalResponseMs', 'avgResponseMinutes',
           'staffUid', 'staffEmail', 'staffDisplayName', 'staffStatus', 'staffRoleLabel',
@@ -256,6 +396,12 @@ service cloud.firestore {
         && (!('gpsConfirmedByAdmin' in data) || data.gpsConfirmedByAdmin is bool)
         && (!('verificationStage' in data) || (data.verificationStage is string && data.verificationStage in ['pending_visit', 'docs_checked', 'gps_verified', 'approved', 'rejected']))
         && (!('verificationNote' in data) || (data.verificationNote is string && data.verificationNote.size() <= 400))
+        && (!('entityStatus' in data) || isValidEntityLifecycleStatus(data.entityStatus))
+        && (!('entityStatusUpdatedAt' in data) || data.entityStatusUpdatedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+        && (!('rejectedAtMs' in data) || (data.rejectedAtMs is number && data.rejectedAtMs >= 0))
+        && (!('entityInviteHash' in data) || isValidTokenHash(data.entityInviteHash))
+        && isValidEntityCompliance(data)
         && (!('badgeProposal' in data) || (data.badgeProposal is string && data.badgeProposal in ['none', 'grant', 'remove']))
         && (!('badgeProposalReason' in data) || (data.badgeProposalReason is string && data.badgeProposalReason.size() <= 300))
         && (!('badgeProposedByUid' in data) || (data.badgeProposedByUid is string && data.badgeProposedByUid.size() <= 128))
@@ -274,7 +420,8 @@ service cloud.firestore {
     function isValidPublicEntity(data, entityId) {
       return data.keys().hasAll([
           'id', 'name', 'category', 'primaryProvinceId', 'latitude', 'longitude',
-          'hasValidGps', 'gpsConfirmedByAdmin', 'gpsMethod', 'badgeStatus', 'isActive', 'updatedAt'
+          'hasValidGps', 'gpsConfirmedByAdmin', 'gpsMethod', 'entrancePhotoUrl',
+          'badgeStatus', 'isActive', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'name', 'category', 'primaryProvinceId', 'otherProvinces', 'municipality',
@@ -308,9 +455,10 @@ service cloud.firestore {
         && data.latitude is number
         && data.longitude is number
         && data.hasValidGps == true
-        && data.gpsConfirmedByAdmin is bool
+        && data.gpsConfirmedByAdmin == true
         && data.gpsMethod is string && data.gpsMethod in ['presencial', 'painel', 'endereco']
-        && (!('entrancePhotoUrl' in data) || (data.entrancePhotoUrl is string && data.entrancePhotoUrl.size() <= 600))
+        && data.entrancePhotoUrl is string && data.entrancePhotoUrl.size() >= 5 && data.entrancePhotoUrl.size() <= 600
+        && data.entrancePhotoUrl.matches('^(https?://|/).+')
         && (!('galleryPhotos' in data) || (data.galleryPhotos is list && data.galleryPhotos.size() <= 10))
         && (!('promoVideoUrl' in data) || (data.promoVideoUrl is string && data.promoVideoUrl.size() <= 600))
         && data.badgeStatus is string && data.badgeStatus in ['pending', 'active', 'expired']
@@ -515,19 +663,128 @@ service cloud.firestore {
     // Validation blueprints: Tourist Area (Tela 5)
     // ==========================================
 
+    function isValidNationality(slug) {
+      return slug is string && slug in [
+        'angola', 'portugal', 'brasil', 'franca', 'estados_unidos',
+        'cabo_verde', 'mocambique', 'espanha', 'alemanha', 'italia', 'outro'
+      ];
+    }
+
+    function isValidAngolaProvinceOrEmpty(prov) {
+      return prov is string && (prov == '' || prov in [
+        'namibe', 'luanda', 'malanje', 'huila', 'benguela', 'cabinda',
+        'bengo', 'bie', 'cuando', 'cubango', 'cuanza-norte', 'cuanza-sul',
+        'cunene', 'huambo', 'icolo-e-bengo', 'lunda-norte', 'lunda-sul',
+        'moxico', 'moxico-leste', 'uige', 'zaire'
+      ]);
+    }
+
+    function isValidTravelerTypeList(arr) {
+      return arr is list
+        && arr.size() <= 6
+        && arr.hasOnly(['natureza', 'praia', 'cultura', 'aventura', 'gastronomia', 'saude']);
+    }
+
     function isValidTouristProfile(data, touristId) {
       return data.keys().hasAll(['uid', 'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'visitsCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'visitsCount', 'lastVisitBookingId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'photoUrl', 'country',
+          'nationality', 'nationalityOther', 'originProvince', 'originCountry',
+          'travelerType', 'travelCompanion',
+          'preferredLanguage', 'gpsSharingEnabled', 'visitsCount', 'lastVisitBookingId',
+          'statsConsent', 'statsConsentUpdatedAtMs',
+          'accountDeleted', 'deletedAtMs',
+          'createdAt', 'updatedAt'
+        ])
         && data.uid is string && data.uid == touristId && data.uid.size() <= 128
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.photoUrl is string && data.photoUrl.size() <= 120000
         && data.country is string && data.country.size() >= 2 && data.country.size() <= 80
+        && (!('nationality' in data) || isValidNationality(data.nationality))
+        && (!('nationalityOther' in data) || (data.nationalityOther is string && data.nationalityOther.size() <= 80))
+        && (!('originProvince' in data) || isValidAngolaProvinceOrEmpty(data.originProvince))
+        && (!('originCountry' in data) || (data.originCountry is string && data.originCountry.size() <= 80))
+        && (!('travelerType' in data) || isValidTravelerTypeList(data.travelerType))
+        && (!('travelCompanion' in data) || (data.travelCompanion is string && data.travelCompanion in ['', 'sozinho', 'familia', 'grupo', 'casal']))
         && data.preferredLanguage is string && data.preferredLanguage in ['pt', 'en', 'fr']
         && data.gpsSharingEnabled is bool
         && data.visitsCount is number && data.visitsCount >= 0
         && (!('lastVisitBookingId' in data) || (data.lastVisitBookingId is string && isValidId(data.lastVisitBookingId)))
+        && (!('statsConsent' in data) || data.statsConsent is bool)
+        && (!('statsConsentUpdatedAtMs' in data) || (data.statsConsentUpdatedAtMs is number && data.statsConsentUpdatedAtMs >= 0))
+        && (!('accountDeleted' in data) || data.accountDeleted is bool)
+        && (!('deletedAtMs' in data) || (data.deletedAtMs is number && data.deletedAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSearchLog(data) {
+      return data.keys().hasAll(['provinceId', 'categorySlug', 'periodKey', 'createdAt'])
+        && data.keys().hasOnly(['provinceId', 'categorySlug', 'periodKey', 'createdAt'])
+        && isValidAngolaProvinceOrEmpty(data.provinceId)
+        && data.categorySlug is string
+        && (data.categorySlug == '' || isValidCategory(data.categorySlug))
+        && (data.provinceId != '' || data.categorySlug != '')
+        && isValidPeriodKey(data.periodKey)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStatsMonthly(data, periodKey) {
+      return data.keys().hasAll([
+          'periodKey', 'searchesCount', 'newTouristsCount', 'completedBookingsCount', 'verifiedReviewsCount',
+          'monthlyClosingsSubmittedCount', 'closingSystemBookingsTotal', 'closingSystemUnitsTotal',
+          'closingDeclaredBookingsTotal', 'closingDeclaredUnitsTotal', 'closingDeclaredRevenueAoaTotal',
+          'byProvince', 'byCategory', 'truncatedSources', 'generatedByUid', 'generatedByName', 'generatedAtMs', 'generatedAt'
+        ])
+        && data.keys().hasOnly([
+          'periodKey', 'searchesCount', 'newTouristsCount', 'completedBookingsCount', 'verifiedReviewsCount',
+          'monthlyClosingsSubmittedCount', 'closingSystemBookingsTotal', 'closingSystemUnitsTotal',
+          'closingDeclaredBookingsTotal', 'closingDeclaredUnitsTotal', 'closingDeclaredRevenueAoaTotal',
+          'byProvince', 'byCategory', 'byNationality', 'truncatedSources', 'generatedByUid', 'generatedByName', 'generatedAtMs', 'generatedAt'
+        ])
+        && isValidPeriodKey(periodKey)
+        && data.periodKey == periodKey
+        && data.searchesCount is number && data.searchesCount >= 0
+        && data.newTouristsCount is number && data.newTouristsCount >= 0
+        && data.completedBookingsCount is number && data.completedBookingsCount >= 0
+        && data.verifiedReviewsCount is number && data.verifiedReviewsCount >= 0
+        && data.monthlyClosingsSubmittedCount is number && data.monthlyClosingsSubmittedCount >= 0
+        && data.closingSystemBookingsTotal is number && data.closingSystemBookingsTotal >= 0
+        && data.closingSystemUnitsTotal is number && data.closingSystemUnitsTotal >= 0
+        && data.closingDeclaredBookingsTotal is number && data.closingDeclaredBookingsTotal >= 0
+        && data.closingDeclaredUnitsTotal is number && data.closingDeclaredUnitsTotal >= 0
+        && data.closingDeclaredRevenueAoaTotal is number && data.closingDeclaredRevenueAoaTotal >= 0
+        && data.byProvince is map && data.byProvince.size() <= 25
+        && data.byCategory is map && data.byCategory.size() <= 12
+        && (
+          !('byNationality' in data)
+          || (
+            data.byNationality is map
+            && data.byNationality.keys().hasAll(['minGroupThreshold', 'newTourists', 'byProvince', 'byCategory'])
+            && data.byNationality.keys().hasOnly(['minGroupThreshold', 'newTourists', 'byProvince', 'byCategory'])
+            && data.byNationality.minGroupThreshold is number
+            && data.byNationality.minGroupThreshold >= 3
+            && data.byNationality.newTourists is map
+            && data.byNationality.byProvince is map
+            && data.byNationality.byProvince.size() <= 25
+            && data.byNationality.byCategory is map
+            && data.byNationality.byCategory.size() <= 12
+          )
+        )
+        && data.truncatedSources is list && data.truncatedSources.size() <= 10
+        && data.generatedByUid is string && data.generatedByUid.size() >= 1 && data.generatedByUid.size() <= 128
+        && data.generatedByName is string && data.generatedByName.size() >= 1 && data.generatedByName.size() <= 120
+        && data.generatedAtMs is number && data.generatedAtMs >= 0
+        && data.generatedAt is timestamp;
+    }
+
+    function hasCompleteNationality(data) {
+      return ('nationality' in data)
+        && isValidNationality(data.nationality)
+        && (
+          data.nationality != 'outro'
+          || ('nationalityOther' in data && data.nationalityOther is string && data.nationalityOther.size() >= 2)
+        );
     }
 
     function isTouristProfileComplete(uid) {
@@ -540,7 +797,8 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/tourists/$(uid)).data.photoUrl.size() >= 5
         && get(/databases/$(database)/documents/tourists/$(uid)).data.country is string
         && get(/databases/$(database)/documents/tourists/$(uid)).data.country.size() >= 2
-        && get(/databases/$(database)/documents/tourists/$(uid)).data.preferredLanguage in ['pt', 'en', 'fr'];
+        && get(/databases/$(database)/documents/tourists/$(uid)).data.preferredLanguage in ['pt', 'en', 'fr']
+        && hasCompleteNationality(get(/databases/$(database)/documents/tourists/$(uid)).data);
     }
 
     function isValidTouristBooking(data, touristId) {
@@ -950,7 +1208,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'bookingId', 'touristUid', 'touristName',
           'entityId', 'entityOwnerUid', 'entityName', 'serviceName', 'stayDate',
-          'criteriaRatings', 'rating', 'comment', 'replyText', 'repliedAt',
+          'criteriaRatings', 'rating', 'comment',
+          'placeActuallyExisted', 'nightsStayed',
+          'replyText', 'repliedAt',
           'createdAtMs', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == reviewId && isValidId(data.id)
@@ -965,6 +1225,8 @@ service cloud.firestore {
         && isValidCriteriaRatings(data.criteriaRatings)
         && data.rating is number && data.rating >= 1 && data.rating <= 5
         && data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 800
+        && (!('placeActuallyExisted' in data) || data.placeActuallyExisted is bool)
+        && (!('nightsStayed' in data) || (data.nightsStayed is string && data.nightsStayed in ['1', '2', '3_plus']))
         && data.replyText is string && data.replyText.size() <= 600
         && data.repliedAt is string && data.repliedAt.size() <= 40
         && data.createdAtMs is number && data.createdAtMs >= 1
@@ -1191,7 +1453,6 @@ service cloud.firestore {
             && isActiveAdminRaw()
             && incoming().level == existing().level
             && incoming().isBlocked == existing().isBlocked
-            && (!('twoFactorEnabled' in incoming()) || incoming().twoFactorEnabled == false || hasVerified2fa())
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'twoFactorEnabled', 'updatedAt'])
           )
         );
@@ -1318,6 +1579,14 @@ service cloud.firestore {
             && isValidId(incoming().entityId)
             && hasPendingEntityStaffInvite(request.auth.token.email.lower(), incoming().entityId)
           ) || (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().role == 'entity'
+            && ('entityId' in incoming())
+            && isValidId(incoming().entityId)
+            && ('entityInviteHash' in incoming())
+            && hasValidEntityInviteForClaim(incoming().entityInviteHash, incoming().entityId)
+          ) || (
             isAdminLevel1Or2()
             && incoming().role == 'entity'
             && ('entityId' in incoming())
@@ -1329,11 +1598,20 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().email == existing().email
         && incoming().role == existing().role
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mustChangePassword', 'updatedAt']);
+        && (
+          (
+            incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mustChangePassword', 'updatedAt'])
+          ) || (
+            existing().role == 'tourist'
+            && incoming().displayName == '__ANON_DELETED_ACCOUNT__'
+            && incoming().email == 'deleted@anonymized.local'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+          )
+        );
       allow delete: if false;
     }
 
@@ -1367,12 +1645,12 @@ service cloud.firestore {
         && isValidId(entityId)
         && isValidEntity(incoming(), entityId)
         && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
-            existing().ownerUid == request.auth.uid
+            incoming().ownerUid == existing().ownerUid
+            && existing().ownerUid == request.auth.uid
             && isEntityPasswordResolved()
             && incoming().category == existing().category
             && incoming().badgeStatus == existing().badgeStatus
@@ -1388,10 +1666,19 @@ service cloud.firestore {
                 incoming().longitude == existing().longitude
               )
             )
+            && (
+              !('verificationStage' in incoming().diff(existing()).affectedKeys()) ||
+              incoming().verificationStage == 'pending_visit'
+            )
+            && (
+              !('entityStatus' in incoming().diff(existing()).affectedKeys()) ||
+              incoming().entityStatus in ['PENDING_DATA', 'PENDING_VERIFICATION']
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
               'descriptionPt', 'descriptionEn', 'descriptionFr',
               'latitude', 'longitude', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin',
+              'verificationStage', 'entityStatus', 'entityStatusUpdatedAt',
               'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
               'paymentMethods', 'paymentInstructions',
               'basePriceAoa', 'contactPhone', 'openingHours', 'dailyDishName', 'dailyDishPhotoUrl',
@@ -1403,12 +1690,29 @@ service cloud.firestore {
               'healthSubcategory', 'healthSpecialties', 'healthEmergency24h', 'healthNightDuty24h',
               'healthDeliveryAvailable', 'healthOpticalServices', 'healthAmbulanceVehicleType',
               'healthAmbulanceEquipment', 'healthCoverageZones', 'healthPricePerKmAoa',
+              'nif', 'alvaraNumber', 'alvaraExpiresAt',
+              'alvaraStoragePath', 'alvaraFileName', 'alvaraMimeType', 'alvaraUploadedAtMs',
+              'staffCount', 'capacityValue', 'capacityUnit', 'complianceUpdatedAtMs',
+              'lastMonthlyClosingPeriod', 'lastMonthlyClosingSubmittedAtMs',
               'mustChangePassword',
               'staffUid', 'staffEmail', 'staffDisplayName', 'staffStatus', 'staffRoleLabel',
               'responseCount', 'totalResponseMs', 'avgResponseMinutes', 'updatedAt'
             ])
           ) || (
             isVerifiedUser()
+            && existing().ownerUid == 'unclaimed_invited'
+            && incoming().ownerUid == request.auth.uid
+            && incoming().category == existing().category
+            && incoming().badgeStatus == existing().badgeStatus
+            && incoming().badgeActiveUntil == existing().badgeActiveUntil
+            && ('entityInviteHash' in incoming())
+            && hasValidEntityInviteForClaim(incoming().entityInviteHash, entityId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'entityInviteHash', 'updatedAt'
+            ])
+          ) || (
+            incoming().ownerUid == existing().ownerUid
+            && isVerifiedUser()
             && request.auth.token.email is string
             && ('staffEmail' in existing())
             && existing().staffEmail.lower() == request.auth.token.email.lower()
@@ -1420,23 +1724,38 @@ service cloud.firestore {
             && incoming().staffStatus == 'active'
             && incoming().diff(existing()).affectedKeys().hasOnly(['staffUid', 'staffDisplayName', 'staffStatus', 'updatedAt'])
           ) || (
-            isAdminLevel1Or2()
+            incoming().ownerUid == existing().ownerUid
+            && isAdminLevel1Or2()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'category', 'transportServiceType', 'healthSubcategory', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
               'descriptionPt', 'descriptionEn', 'descriptionFr', 'openingHours',
               'latitude', 'longitude', 'entrancePhotoUrl', 'basePriceAoa', 'contactPhone',
               'badgeStatus', 'badgeActiveUntil', 'isActive', 'gpsMethod', 'hasValidGps', 'gpsConfirmedByAdmin',
-              'verificationStage', 'verificationNote', 'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
+              'verificationStage', 'verificationNote',
+              'entityStatus', 'entityStatusUpdatedAt', 'rejectionReason', 'rejectedAtMs', 'entityInviteHash',
+              'nif', 'alvaraNumber', 'alvaraExpiresAt', 'alvaraNotApplicable', 'alvaraNotApplicableReason',
+              'alvaraNotApplicableByUid', 'alvaraNotApplicableAtMs',
+              'alvaraStoragePath', 'alvaraFileName', 'alvaraMimeType', 'alvaraUploadedAtMs',
+              'staffCount', 'capacityValue', 'capacityUnit', 'complianceUpdatedAtMs',
+              'lastMonthlyClosingPeriod', 'lastMonthlyClosingSubmittedAtMs',
+              'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
               'updatedAt'
             ])
           ) || (
-            hasActiveAdminDoc() && getAdminLevel() == 3
+            incoming().ownerUid == existing().ownerUid
+            && hasActiveAdminDoc() && getAdminLevel() == 3
             && incoming().badgeStatus == existing().badgeStatus
             && incoming().badgeActiveUntil == existing().badgeActiveUntil
             && (!('isActive' in existing()) ? !('isActive' in incoming()) : incoming().isActive == existing().isActive)
             && (!('badgeProposedByUid' in incoming()) || incoming().badgeProposedByUid == request.auth.uid)
+            && (
+              !('entityStatus' in incoming().diff(existing()).affectedKeys()) ||
+              incoming().entityStatus in ['PENDING_DATA', 'PENDING_VERIFICATION', 'REJECTED']
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'verificationStage', 'verificationNote', 'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
+              'verificationStage', 'verificationNote',
+              'entityStatus', 'entityStatusUpdatedAt', 'rejectionReason', 'rejectedAtMs',
+              'badgeProposal', 'badgeProposalReason', 'badgeProposedByUid',
               'updatedAt'
             ])
           )
@@ -1646,6 +1965,56 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['readIds', 'updatedAt']);
         allow delete: if false;
       }
+
+      // Subcollection: Monthly Closings (Fase 2 - Ponto 2)
+      // Strict financial privacy: owner & Admin L1/L2 ONLY (never entity_staff, never Admin L3, never public)
+      // Immutable for entity after creation; auditable correction fields strictly for Admin L1/L2.
+      match /monthlyClosings/{periodKey} {
+        allow get: if isValidId(entityId) && isValidPeriodKey(periodKey) && (
+          isEntityOwnerDoc(entityId) || isAdminLevel1Or2()
+        );
+        allow list: if isValidId(entityId) && (
+          isEntityOwnerDoc(entityId) || isAdminLevel1Or2()
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(entityId) && isValidPeriodKey(periodKey)
+          && isEntityOwnerDoc(entityId)
+          && isEntityPasswordResolved()
+          && isValidEntityMonthlyClosing(incoming(), entityId, periodKey)
+          && incoming().entityOwnerUid == request.auth.uid
+          && incoming().submittedByUid == request.auth.uid
+          && !('adminCorrected' in incoming())
+          && !('correctedCompletedBookingsCount' in incoming())
+          && !('correctedServiceUnitsCount' in incoming())
+          && !('correctedRevenueAoa' in incoming())
+          && !('correctedStaffCount' in incoming())
+          && !('correctionReason' in incoming())
+          && !('correctedByUid' in incoming())
+          && !('correctedByName' in incoming())
+          && !('correctedAtMs' in incoming())
+          && !('correctionCount' in incoming())
+          && !('correctedAt' in incoming())
+          && incoming().submittedAt == request.time
+          && incoming().createdAt == request.time;
+        allow update: if isAdminLevel1Or2()
+          && isValidId(entityId) && isValidPeriodKey(periodKey)
+          && isValidEntityMonthlyClosing(incoming(), entityId, periodKey)
+          && incoming().adminCorrected == true
+          && incoming().correctedByUid == request.auth.uid
+          && incoming().correctedAt == request.time
+          && ('correctionReason' in incoming())
+          && incoming().correctionReason is string
+          && incoming().correctionReason.size() >= 10
+          && incoming().correctionReason.size() <= 500
+          && ('correctionCount' in incoming())
+          && incoming().correctionCount == (('correctionCount' in existing()) ? existing().correctionCount : 0) + 1
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminCorrected', 'correctedCompletedBookingsCount', 'correctedServiceUnitsCount',
+            'correctedRevenueAoa', 'correctedStaffCount', 'correctionReason',
+            'correctedByUid', 'correctedByName', 'correctedAtMs', 'correctionCount', 'correctedAt'
+          ]);
+        allow delete: if false;
+      }
     }
 
     // ==========================================
@@ -1658,6 +2027,8 @@ service cloud.firestore {
         && isOwner(touristId)
         && isValidId(touristId)
         && isValidTouristProfile(incoming(), touristId)
+        && incoming().photoUrl.size() >= 5
+        && hasCompleteNationality(incoming())
         && incoming().uid == request.auth.uid
         && incoming().visitsCount == 0
         && !('lastVisitBookingId' in incoming())
@@ -1675,7 +2046,28 @@ service cloud.firestore {
             && incoming().visitsCount == existing().visitsCount
             && (!('lastVisitBookingId' in existing()) ? !('lastVisitBookingId' in incoming()) : incoming().lastVisitBookingId == existing().lastVisitBookingId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName', 'photoUrl', 'country', 'preferredLanguage', 'gpsSharingEnabled', 'updatedAt'
+              'fullName', 'photoUrl', 'country',
+              'nationality', 'nationalityOther', 'originProvince', 'originCountry',
+              'travelerType', 'travelCompanion',
+              'preferredLanguage', 'gpsSharingEnabled',
+              'statsConsent', 'statsConsentUpdatedAtMs',
+              'updatedAt'
+            ])
+          ) || (
+            isOwner(touristId)
+            && incoming().visitsCount == existing().visitsCount
+            && incoming().fullName == '__ANON_DELETED_ACCOUNT__'
+            && incoming().photoUrl == ''
+            && incoming().country == '--'
+            && incoming().accountDeleted == true
+            && incoming().gpsSharingEnabled == false
+            && incoming().statsConsent == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'photoUrl', 'country',
+              'nationalityOther', 'originProvince', 'originCountry',
+              'travelerType', 'travelCompanion',
+              'gpsSharingEnabled', 'statsConsent', 'statsConsentUpdatedAtMs',
+              'accountDeleted', 'deletedAtMs', 'updatedAt'
             ])
           ) || (
             incoming().diff(existing()).affectedKeys().hasOnly(['visitsCount', 'lastVisitBookingId', 'updatedAt'])
@@ -1807,18 +2199,7 @@ service cloud.firestore {
       allow create: if isValidId(entityId)
         && isValidPublicEntity(incoming(), entityId)
         && incoming().updatedAt == request.time
-        && (
-          isAdminLevel1Or2() ||
-          (
-            isVerifiedUser()
-            && isEntityOwnerDoc(entityId)
-            && isEntityPasswordResolved()
-            && incoming().badgeStatus == get(/databases/$(database)/documents/entities/$(entityId)).data.badgeStatus
-            && (!('badgeActiveUntil' in incoming()) || incoming().badgeActiveUntil == get(/databases/$(database)/documents/entities/$(entityId)).data.badgeActiveUntil)
-            && incoming().isActive == get(/databases/$(database)/documents/entities/$(entityId)).data.isActive
-            && incoming().gpsConfirmedByAdmin == false
-          )
-        );
+        && isAdminLevel1Or2();
       allow update: if isValidId(entityId)
         && isValidPublicEntity(incoming(), entityId)
         && incoming().id == existing().id
@@ -1833,18 +2214,13 @@ service cloud.firestore {
             && incoming().badgeStatus == existing().badgeStatus
             && (!('badgeActiveUntil' in existing()) ? !('badgeActiveUntil' in incoming()) : incoming().badgeActiveUntil == existing().badgeActiveUntil)
             && incoming().isActive == existing().isActive
-            && (
-              incoming().gpsConfirmedByAdmin == false ||
-              (
-                incoming().gpsConfirmedByAdmin == existing().gpsConfirmedByAdmin &&
-                incoming().latitude == existing().latitude &&
-                incoming().longitude == existing().longitude
-              )
-            )
+            && existing().gpsConfirmedByAdmin == true
+            && incoming().gpsConfirmedByAdmin == true
+            && incoming().latitude == existing().latitude
+            && incoming().longitude == existing().longitude
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'primaryProvinceId', 'otherProvinces', 'municipality', 'referencePoint',
               'descriptionPt', 'descriptionEn', 'descriptionFr',
-              'latitude', 'longitude', 'hasValidGps', 'gpsConfirmedByAdmin', 'gpsMethod',
               'entrancePhotoUrl', 'galleryPhotos', 'promoVideoUrl',
               'paymentMethods', 'paymentInstructions', 'basePriceAoa', 'contactPhone',
               'openingHours', 'dailyDishName', 'dailyDishPhotoUrl', 'dailyDishPriceAoa',
@@ -1898,6 +2274,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
+            incoming().touristUid == request.auth.uid &&
+            incoming().touristName == '__ANON_DELETED_ACCOUNT__' &&
+            incoming().touristPhotoUrl == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['touristName', 'touristPhotoUrl', 'updatedAt'])
+          ) || (
             existing().touristUid == request.auth.uid &&
             isTouristProfileComplete(request.auth.uid) &&
             incoming().touristVisitsCount == get(/databases/$(database)/documents/tourists/$(request.auth.uid)).data.visitsCount &&
@@ -2030,6 +2411,7 @@ service cloud.firestore {
         && isValidId(bookingId)
         && isValidSharedBooking(incoming(), bookingId)
         && incoming().touristUid == request.auth.uid
+        && isTouristProfileComplete(request.auth.uid)
         && incoming().status == 'pending'
         && incoming().usedForTrip == false
         && (!('visitCounted' in incoming()) || incoming().visitCounted == false)
@@ -2077,6 +2459,15 @@ service cloud.firestore {
               )
             )
           ) || (
+            existing().touristUid == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().usedForTrip == existing().usedForTrip
+            && incoming().totalAoa == existing().totalAoa
+            && incoming().checkInDate == existing().checkInDate
+            && incoming().checkOutDate == existing().checkOutDate
+            && incoming().touristName == '__ANON_DELETED_ACCOUNT__'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['touristName', 'updatedAt'])
+          ) || (
             (existing().entityOwnerUid == request.auth.uid || isEntityOperatorDoc(existing().entityId))
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedForTrip', 'visitCounted', 'updatedAt'])
             && (
@@ -2102,6 +2493,7 @@ service cloud.firestore {
         && isValidVerifiedReview(incoming(), reviewId)
         && reviewId == 'rev_' + incoming().bookingId
         && incoming().touristUid == request.auth.uid
+        && isTouristProfileComplete(request.auth.uid)
         && incoming().replyText == ''
         && incoming().repliedAt == ''
         && incoming().createdAt == request.time
@@ -2116,11 +2508,9 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(reviewId)
         && isValidVerifiedReview(incoming(), reviewId)
-        && (existing().entityOwnerUid == request.auth.uid || isEntityOwnerDoc(existing().entityId))
         && incoming().id == existing().id
         && incoming().bookingId == existing().bookingId
         && incoming().touristUid == existing().touristUid
-        && incoming().touristName == existing().touristName
         && incoming().entityId == existing().entityId
         && incoming().entityOwnerUid == existing().entityOwnerUid
         && incoming().entityName == existing().entityName
@@ -2132,7 +2522,17 @@ service cloud.firestore {
         && incoming().createdAtMs == existing().createdAtMs
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['replyText', 'repliedAt', 'updatedAt']);
+        && (
+          (
+            (existing().entityOwnerUid == request.auth.uid || isEntityOwnerDoc(existing().entityId))
+            && incoming().touristName == existing().touristName
+            && incoming().diff(existing()).affectedKeys().hasOnly(['replyText', 'repliedAt', 'updatedAt'])
+          ) || (
+            existing().touristUid == request.auth.uid
+            && incoming().touristName == '__ANON_VERIFIED_TOURIST__'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['touristName', 'updatedAt'])
+          )
+        );
       allow delete: if isAdminLevel1Or2() && isValidId(reviewId);
     }
 
@@ -2256,6 +2656,321 @@ service cloud.firestore {
       allow delete: if isValidEmailKey(emailKey) && isVerifiedUser() && (
         isEntityOwnerDoc(resource.data.entityId) || isAdminLevel1Or2()
       );
+    }
+
+    // ==========================================
+    // Entity Onboarding Invitations (Fase 1 - Confiança: token 256-bit hashed, 72h TTL, single-use, revocable)
+    // ==========================================
+    match /entityInvites/{tokenHash} {
+      allow get: if isValidTokenHash(tokenHash);
+      allow list: if isAdminLevel1Or2();
+      allow create: if isAdminLevel1Or2()
+        && isValidTokenHash(tokenHash)
+        && isValidEntityInvite(incoming(), tokenHash)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().revoked == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidTokenHash(tokenHash)
+        && isValidEntityInvite(incoming(), tokenHash)
+        && incoming().entityId == existing().entityId
+        && incoming().email == existing().email
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().expiresAtMs == existing().expiresAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdminLevel1Or2()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'revoked', 'emailDeliveryStatus', 'emailDeliveryError', 'emailSentAtMs', 'updatedAt'
+            ])
+          ) || (
+            isVerifiedUser()
+            && existing().status == 'pending'
+            && existing().revoked == false
+            && existing().expiresAtMs > request.time.toMillis()
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == existing().email.lower()
+            && incoming().status == 'used'
+            && incoming().revoked == false
+            && incoming().usedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'usedByUid', 'usedAtMs', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdminLevel1() && isValidTokenHash(tokenHash);
+    }
+
+    // Collection Group: Monthly Closings read strictly for Admin L1/L2 tracking table
+    match /{path=**}/monthlyClosings/{periodKey} {
+      allow list: if isAdminLevel1Or2();
+    }
+
+    // Anonymous Search Telemetry (Fase 2 - Ponto 3: ZERO PII)
+    // Note: App Check is not yet enabled; strict allowlist/enum validation limits abuse until App Check is added.
+    match /searchLogs/{logId} {
+      allow get: if isValidId(logId) && isAdminLevel1Or2();
+      allow list: if isAdminLevel1Or2();
+      allow create: if isValidId(logId)
+        && isValidSearchLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Monthly Aggregates (Fase 2 - Ponto 3: Idempotent Admin L1/L2 snapshots; completed bookings only)
+    match /statsMonthly/{periodKey} {
+      allow get: if isValidPeriodKey(periodKey) && isAdminLevel1Or2();
+      allow list: if isAdminLevel1Or2();
+      allow create, update: if isAdminLevel1Or2()
+        && isValidPeriodKey(periodKey)
+        && isValidStatsMonthly(incoming(), periodKey)
+        && incoming().generatedByUid == request.auth.uid
+        && incoming().generatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ==========================================
+    // Fase 3 · Bloco 3: Entity Applications & Guide Requests
+    // ==========================================
+
+    function isValidEntityApplicationCreate(data) {
+      return data.keys().hasAll([
+          'entityName', 'category', 'provinceId', 'municipality',
+          'contactName', 'contactEmail', 'contactPhone', 'message',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entityName', 'category', 'provinceId', 'municipality',
+          'contactName', 'contactEmail', 'contactPhone', 'message',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 120
+        && isValidCategory(data.category)
+        && isValidAngolaProvinceOrEmpty(data.provinceId) && data.provinceId != ''
+        && data.municipality is string && data.municipality.size() >= 2 && data.municipality.size() <= 80
+        && data.contactName is string && data.contactName.size() >= 2 && data.contactName.size() <= 120
+        && data.contactEmail is string && data.contactEmail.size() >= 5 && data.contactEmail.size() <= 160
+        && data.contactEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.contactPhone is string && data.contactPhone.size() >= 6 && data.contactPhone.size() <= 40
+        && data.message is string && data.message.size() <= 800
+        && data.status == 'pending'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityApplicationUpdate(newData, oldData) {
+      return oldData.status in ['pending', 'needs_changes']
+        && newData.keys().hasAll([
+          'entityName', 'category', 'provinceId', 'municipality',
+          'contactName', 'contactEmail', 'contactPhone', 'message',
+          'status', 'reviewedByUid', 'reviewedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && newData.keys().hasOnly([
+          'entityName', 'category', 'provinceId', 'municipality',
+          'contactName', 'contactEmail', 'contactPhone', 'message',
+          'status', 'reviewNote', 'linkedEntityId', 'reviewedByUid', 'reviewedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && newData.entityName == oldData.entityName
+        && newData.category == oldData.category
+        && newData.provinceId == oldData.provinceId
+        && newData.municipality == oldData.municipality
+        && newData.contactName == oldData.contactName
+        && newData.contactEmail == oldData.contactEmail
+        && newData.contactPhone == oldData.contactPhone
+        && newData.message == oldData.message
+        && newData.createdAt == oldData.createdAt
+        && newData.status is string && newData.status in ['needs_changes', 'approved', 'rejected']
+        && (!('reviewNote' in newData) || (newData.reviewNote is string && newData.reviewNote.size() <= 500))
+        && (
+          (newData.status in ['needs_changes', 'rejected'] && 'reviewNote' in newData && newData.reviewNote.size() >= 3)
+          || newData.status == 'approved'
+        )
+        && (
+          (newData.status == 'approved'
+            && !('linkedEntityId' in oldData)
+            && 'linkedEntityId' in newData
+            && newData.linkedEntityId is string
+            && isValidId(newData.linkedEntityId))
+          || (newData.status != 'approved' && !('linkedEntityId' in newData))
+        )
+        && newData.reviewedByUid is string && newData.reviewedByUid == request.auth.uid
+        && newData.reviewedAtMs is number && newData.reviewedAtMs >= 0
+        && newData.updatedAt is timestamp && newData.updatedAt == request.time;
+    }
+
+    function isGuideForProvince(provinceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['entity', 'entity_staff']
+        && ('entityId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId is string
+        && exists(/databases/$(database)/documents/entities/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId))
+        && get(/databases/$(database)/documents/entities/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId)).data.category == 'guias'
+        && get(/databases/$(database)/documents/entities/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId)).data.primaryProvinceId == provinceId
+        && get(/databases/$(database)/documents/entities/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId)).data.isActive == true
+        && isEntityOperatorDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId);
+    }
+
+    function isGuideCallerEntityId(entityId, provinceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['entity', 'entity_staff']
+        && ('entityId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityId == entityId
+        && exists(/databases/$(database)/documents/entities/$(entityId))
+        && get(/databases/$(database)/documents/entities/$(entityId)).data.category == 'guias'
+        && get(/databases/$(database)/documents/entities/$(entityId)).data.primaryProvinceId == provinceId
+        && get(/databases/$(database)/documents/entities/$(entityId)).data.isActive == true
+        && isEntityOperatorDoc(entityId);
+    }
+
+    function isValidGuideRequestCreate(data) {
+      return data.keys().hasAll([
+          'touristUid', 'touristFirstName', 'provinceId', 'preferredDate',
+          'groupSize', 'language', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'touristUid', 'touristFirstName', 'provinceId', 'preferredDate',
+          'groupSize', 'language', 'languageOther', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.touristUid is string && data.touristUid == request.auth.uid && data.touristUid.size() <= 128
+        && data.touristFirstName is string && data.touristFirstName.size() >= 2 && data.touristFirstName.size() <= 60
+        && isValidAngolaProvinceOrEmpty(data.provinceId) && data.provinceId != ''
+        && data.preferredDate is string && data.preferredDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.groupSize is number && data.groupSize >= 1 && data.groupSize <= 50
+        && data.language is string && data.language in ['pt', 'en', 'fr', 'other']
+        && (!('languageOther' in data) || (data.languageOther is string && data.languageOther.size() <= 40))
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 600
+        && data.status == 'open'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuideRequestOwnerUpdate(newData, oldData) {
+      return newData.keys().hasAll([
+          'touristUid', 'touristFirstName', 'provinceId', 'preferredDate',
+          'groupSize', 'language', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && newData.keys().hasOnly([
+          'touristUid', 'touristFirstName', 'provinceId', 'preferredDate',
+          'groupSize', 'language', 'languageOther', 'message', 'status', 'acceptedEntityId', 'createdAt', 'updatedAt'
+        ])
+        && newData.touristUid == oldData.touristUid
+        && newData.touristFirstName == oldData.touristFirstName
+        && newData.provinceId == oldData.provinceId
+        && newData.preferredDate == oldData.preferredDate
+        && newData.groupSize == oldData.groupSize
+        && newData.language == oldData.language
+        && newData.message == oldData.message
+        && newData.createdAt == oldData.createdAt
+        && newData.status is string && newData.status in ['open', 'accepted', 'closed', 'cancelled']
+        && (
+          (newData.status == 'accepted' && 'acceptedEntityId' in newData && newData.acceptedEntityId is string && isValidId(newData.acceptedEntityId))
+          || (newData.status != 'accepted' && (!('acceptedEntityId' in newData) || newData.acceptedEntityId == oldData.acceptedEntityId))
+        )
+        && newData.updatedAt is timestamp && newData.updatedAt == request.time;
+    }
+
+    function isValidGuideRequestResponseCreate(data, entityId) {
+      return data.keys().hasAll([
+          'entityId', 'entityName', 'responderUid', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entityId', 'entityName', 'responderUid', 'message', 'proposedPriceAoa', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.entityId is string && data.entityId == entityId && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 2 && data.entityName.size() <= 120
+        && data.responderUid is string && data.responderUid == request.auth.uid
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 600
+        && (!('proposedPriceAoa' in data) || (data.proposedPriceAoa is number && data.proposedPriceAoa >= 0 && data.proposedPriceAoa <= 99999999))
+        && data.status == 'sent'
+        && data.createdAt is timestamp && data.createdAt == request.time
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidGuideRequestResponseOwnerUpdate(newData, oldData) {
+      return newData.keys().hasAll([
+          'entityId', 'entityName', 'responderUid', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && newData.keys().hasOnly([
+          'entityId', 'entityName', 'responderUid', 'message', 'proposedPriceAoa', 'status', 'createdAt', 'updatedAt'
+        ])
+        && newData.entityId == oldData.entityId
+        && newData.entityName == oldData.entityName
+        && newData.responderUid == oldData.responderUid
+        && newData.message == oldData.message
+        && newData.createdAt == oldData.createdAt
+        && newData.status is string && newData.status in ['sent', 'accepted', 'declined']
+        && newData.updatedAt is timestamp && newData.updatedAt == request.time;
+    }
+
+    // Entity Onboarding Applications (Fase 3 - Bloco 3)
+    // Note: App Check is not yet enabled; strict allowlist/enum/length validation limits abuse until App Check is added.
+    match /entityApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && isAdminLevel1Or2();
+      allow list: if isAdminLevel1Or2();
+      allow create: if isValidId(applicationId)
+        && isValidEntityApplicationCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(applicationId)
+        && isAdminLevel1Or2()
+        && isValidEntityApplicationUpdate(incoming(), resource.data);
+      allow delete: if false;
+    }
+
+    // Single-document Guide Requests (ZERO fan-out, ZERO tourist email/phone PII)
+    match /guideRequests/{requestId} {
+      allow get: if isValidId(requestId)
+        && (
+          isAdminLevel1Or2()
+          || (isSignedIn() && resource.data.touristUid == request.auth.uid)
+          || (resource.data.status == 'open' && isGuideForProvince(resource.data.provinceId))
+        );
+      allow list: if isAdminLevel1Or2()
+        || (isSignedIn() && resource.data.touristUid == request.auth.uid)
+        || (resource.data.status == 'open' && isGuideForProvince(resource.data.provinceId));
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidGuideRequestCreate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && (
+          (isSignedIn() && resource.data.touristUid == request.auth.uid)
+          || isAdminLevel1Or2()
+        )
+        && isValidGuideRequestOwnerUpdate(incoming(), resource.data);
+      allow delete: if false;
+
+      match /responses/{entityId} {
+        allow get: if isValidId(requestId) && isValidId(entityId)
+          && (
+            isAdminLevel1Or2()
+            || (isSignedIn() && get(/databases/$(database)/documents/guideRequests/$(requestId)).data.touristUid == request.auth.uid)
+            || isEntityOperatorDoc(entityId)
+          );
+        allow list: if isValidId(requestId)
+          && (
+            isAdminLevel1Or2()
+            || (isSignedIn() && get(/databases/$(database)/documents/guideRequests/$(requestId)).data.touristUid == request.auth.uid)
+          );
+        allow create: if isValidId(requestId) && isValidId(entityId)
+          && exists(/databases/$(database)/documents/guideRequests/$(requestId))
+          && get(/databases/$(database)/documents/guideRequests/$(requestId)).data.status == 'open'
+          && isGuideCallerEntityId(entityId, get(/databases/$(database)/documents/guideRequests/$(requestId)).data.provinceId)
+          && isValidGuideRequestResponseCreate(incoming(), entityId);
+        allow update: if isValidId(requestId) && isValidId(entityId)
+          && isSignedIn()
+          && get(/databases/$(database)/documents/guideRequests/$(requestId)).data.touristUid == request.auth.uid
+          && isValidGuideRequestResponseOwnerUpdate(incoming(), resource.data);
+        allow delete: if false;
+      }
     }
   }
 }

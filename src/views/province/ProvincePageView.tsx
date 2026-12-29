@@ -19,6 +19,7 @@ import { NhimyGoogleMap, type NhimyMapPin } from '../../components/gps/NhimyGoog
 import { GpsPermissionBar } from '../../components/gps/GpsPermissionBar';
 import { OfflinePacksManager } from '../../components/gps/OfflinePacksManager';
 import { AutoTranslatedText } from '../../components/common/AutoTranslatedText';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
 import { 
   MapPin, 
   ArrowLeft, 
@@ -948,7 +949,7 @@ export const ProvincePageView: React.FC<ProvincePageViewProps> = ({
                       <div>
                         <p className="text-sm font-extrabold text-[#0B2545]">{rev.entityName}</p>
                         <p className="text-[11px] text-slate-500">
-                          {rev.touristName} · {rev.stayDate}
+                          {formatAnonymizedName(rev.touristName, language)} · {rev.stayDate}
                         </p>
                       </div>
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs font-extrabold text-[#0B2545] shrink-0">

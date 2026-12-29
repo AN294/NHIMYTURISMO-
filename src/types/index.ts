@@ -481,6 +481,41 @@ export interface EntityProfileDoc {
   gpsConfirmedByAdmin?: boolean;
   verificationStage?: VerificationStage;
   verificationNote?: string;
+  // Máquina de estados unificada (Fase 1 - Confiança) — aditiva, mantém campos legados
+  entityStatus?: EntityLifecycleStatus;
+  entityStatusUpdatedAt?: unknown;
+  rejectionReason?: string;
+  rejectedAtMs?: number;
+  entityInviteHash?: string;
+  // Dados fiscais, documentais e capacidade consolidada (Fase 1 - privados, nunca em publicEntities)
+  nif?: string;
+  alvaraNumber?: string;
+  alvaraExpiresAt?: string;
+  alvaraNotApplicable?: boolean;
+  alvaraNotApplicableReason?: string;
+  alvaraNotApplicableByUid?: string;
+  alvaraNotApplicableAtMs?: number;
+  alvaraStoragePath?: string;
+  alvaraFileName?: string;
+  alvaraMimeType?: string;
+  alvaraUploadedAtMs?: number;
+  staffCount?: number;
+  capacityValue?: number;
+  capacityUnit?:
+    | 'quartos'
+    | 'unidades'
+    | 'mesas'
+    | 'pessoas_grupo'
+    | 'lugares'
+    | 'postos'
+    | 'leitos'
+    | 'vagas'
+    | 'cadeiras'
+    | 'macas';
+  complianceUpdatedAtMs?: number;
+  // Fecho Mensal (Fase 2 - Ponto 2: metadados não-financeiros; faturação fica só em subcoleção privada)
+  lastMonthlyClosingPeriod?: string;
+  lastMonthlyClosingSubmittedAtMs?: number;
   badgeProposal?: BadgeProposalType;
   badgeProposalReason?: string;
   badgeProposedByUid?: string;
@@ -705,15 +740,59 @@ export type TouristBookingStatus = 'pending' | 'confirmed' | 'completed' | 'canc
 
 export type TouristInterestSlug = 'praia' | 'cultura' | 'gastronomia' | 'natureza';
 
+export type TouristNationalitySlug =
+  | 'angola'
+  | 'portugal'
+  | 'brasil'
+  | 'franca'
+  | 'estados_unidos'
+  | 'cabo_verde'
+  | 'mocambique'
+  | 'espanha'
+  | 'alemanha'
+  | 'italia'
+  | 'outro';
+
+export type TouristTravelerTypeSlug =
+  | 'natureza'
+  | 'praia'
+  | 'cultura'
+  | 'aventura'
+  | 'gastronomia'
+  | 'saude';
+
+export type TouristTravelCompanion = 'sozinho' | 'familia' | 'grupo' | 'casal';
+
+export type ReviewNightsOption = '1' | '2' | '3_plus';
+
 export interface TouristProfileDoc {
   uid: string;
   fullName: string;
   photoUrl: string;
+  /** Campo legado mantido sincronizado com `nationality` para retrocompatibilidade */
   country: string;
+  /** Lista fechada controlada (obrigatória para perfil completo) */
+  nationality?: TouristNationalitySlug;
+  /** Preenchido apenas quando nationality === 'outro' */
+  nationalityOther?: string;
+  /** ID de uma das 21 províncias de Angola quando nationality === 'angola' */
+  originProvince?: string;
+  /** País de origem editável quando nationality !== 'angola' (default = nacionalidade) */
+  originCountry?: string;
+  /** Tipos de turismo preferidos (complementar / opcional) */
+  travelerType?: TouristTravelerTypeSlug[];
+  /** Com quem costuma viajar (complementar / opcional) */
+  travelCompanion?: TouristTravelCompanion | '';
   preferredLanguage: Language;
   gpsSharingEnabled: boolean;
   visitsCount: number;
   lastVisitBookingId?: string;
+  /** Consentimento opcional e separado para uso em estatísticas agregadas e anónimas */
+  statsConsent?: boolean;
+  statsConsentUpdatedAtMs?: number;
+  /** Marcador de anonimização após pedido/eliminação de conta pelo próprio turista */
+  accountDeleted?: boolean;
+  deletedAtMs?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -771,6 +850,8 @@ export interface TouristReviewDoc {
   criteriaRatings?: ReviewCriteriaRatings;
   rating: number;
   comment: string;
+  placeActuallyExisted?: boolean;
+  nightsStayed?: ReviewNightsOption;
   replyText?: string;
   repliedAt?: string;
 }
@@ -813,6 +894,8 @@ export interface VerifiedReviewDoc {
   criteriaRatings: ReviewCriteriaRatings;
   rating: number;
   comment: string;
+  placeActuallyExisted?: boolean;
+  nightsStayed?: ReviewNightsOption;
   replyText: string;
   repliedAt: string;
   createdAtMs: number;
@@ -883,6 +966,37 @@ export type VerificationStage =
   | 'gps_verified'
   | 'approved'
   | 'rejected';
+
+export type EntityLifecycleStatus =
+  | 'DRAFT'
+  | 'PENDING_DATA'
+  | 'PENDING_VERIFICATION'
+  | 'VERIFIED'
+  | 'REJECTED'
+  | 'SUSPENDED'
+  | 'EXPIRED_DOCUMENTS';
+
+export type EntityInviteStatus = 'pending' | 'used' | 'revoked';
+
+export interface EntityInviteDoc {
+  id: string; // tokenHash SHA-256 (64 chars hex)
+  entityId: string;
+  entityName: string;
+  category: CategorySlug;
+  primaryProvinceId: string;
+  email: string;
+  status: EntityInviteStatus;
+  revoked: boolean;
+  expiresAtMs: number;
+  invitedByUid: string;
+  usedByUid?: string;
+  usedAtMs?: number;
+  emailDeliveryStatus?: InviteEmailDeliveryStatus;
+  emailDeliveryError?: string;
+  emailSentAtMs?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
 
 export type BadgeProposalType = 'none' | 'grant' | 'remove';
 
@@ -1171,6 +1285,208 @@ export interface EntityNotificationReadsDoc {
   entityId: string;
   readerUid: string;
   readIds: string[];
+  updatedAt?: unknown;
+}
+
+// ==========================================
+// Fase 2 (Dados) - Ponto 2: Fecho Mensal das Entidades
+// ==========================================
+
+export type MonthlyClosingSubmissionWindow = 'on_time' | 'overdue';
+export type MonthlyClosingUnitType = 'nights' | 'services';
+export type MonthlyClosingTrackingStatus =
+  | 'not_required_yet'
+  | 'confirmed_on_time'
+  | 'confirmed_overdue'
+  | 'pending'
+  | 'overdue_1m'
+  | 'overdue_2m_plus';
+
+export interface EntityMonthlyClosingDoc {
+  periodKey: string; // YYYY-MM (igual ao ID do documento)
+  entityId: string;
+  entityName: string;
+  entityOwnerUid: string;
+  category: CategorySlug;
+  primaryProvinceId: string;
+  // Valores sugeridos pelo sistema (apenas reservas com status == 'completed')
+  systemCompletedBookingsCount: number;
+  systemServiceUnitsCount: number;
+  serviceUnitType: MonthlyClosingUnitType;
+  systemCalculatedAtMs: number;
+  // Valores originais declarados pela entidade (IMUTÁVEIS após confirmação)
+  declaredCompletedBookingsCount: number;
+  declaredServiceUnitsCount: number;
+  declaredRevenueAoa: number; // Sempre autodeclarado — nunca auditado
+  declaredStaffCount: number;
+  notes?: string;
+  submissionWindow: MonthlyClosingSubmissionWindow;
+  submittedByUid: string;
+  submittedAtMs: number;
+  source: 'entity_self_declared';
+  // Correção administrativa auditável (preserva os valores originais acima intactos)
+  adminCorrected?: boolean;
+  correctedCompletedBookingsCount?: number;
+  correctedServiceUnitsCount?: number;
+  correctedRevenueAoa?: number;
+  correctedStaffCount?: number;
+  correctionReason?: string;
+  correctedByUid?: string;
+  correctedByName?: string;
+  correctedAtMs?: number;
+  correctionCount?: number;
+  correctedAt?: unknown;
+  submittedAt?: unknown;
+  createdAt?: unknown;
+}
+
+// ==========================================
+// Fase 2 (Dados) - Pontos 3 e 4: Telemetria Anónima & Agregados Mensais
+// ==========================================
+
+export interface SearchLogDoc {
+  provinceId: string; // ID válido de província ou ''
+  categorySlug: string; // CategorySlug válido ou ''
+  periodKey: string; // YYYY-MM
+  createdAt?: unknown;
+}
+
+export interface StatsMonthlyProvinceBucket {
+  searches: number;
+  completedBookings: number;
+  verifiedReviews: number;
+  declaredRevenueAoa: number;
+  /** Turistas distintos com reservas completed nesta província visitada (opcional em snapshots antigos) */
+  uniqueTourists?: number;
+  /** Noites/serviços efetivos declarados/corrigidos nos fechos mensais desta província */
+  declaredServiceUnits?: number;
+  /** Noites/serviços sugeridos pelo sistema nos fechos mensais desta província */
+  systemServiceUnits?: number;
+  /** Categoria mais pesquisada em /searchLogs nesta província */
+  topCategory?: string;
+  /** Nº de pesquisas da categoria mais pesquisada nesta província */
+  topCategorySearches?: number;
+  /** Contagem exata de pesquisas anónimas por categoria nesta província */
+  searchesByCategory?: Record<string, number>;
+}
+
+export interface StatsMonthlyCategoryBucket {
+  searches: number;
+  completedBookings: number;
+  verifiedReviews: number;
+  declaredRevenueAoa: number;
+  /** Campos opcionais aditivos (Fase 3 · Bloco 2) */
+  ratingCount?: number;
+  ratingSum?: number;
+  averageRating?: number | null;
+  uniqueTourists?: number;
+  declaredServiceUnits?: number;
+  systemServiceUnits?: number;
+  /** Média ACUMULADA ATUAL das entidades ativas da categoria com respostas reais (NÃO exclusiva do mês) */
+  currentAvgResponseMinutes?: number | null;
+  currentResponseEntitiesCount?: number;
+}
+
+export interface StatsMonthlyNationalityBucketMap {
+  /** Apenas nacionalidades com >= minGroupThreshold (3) turistas distintos */
+  groups: Record<string, number>;
+  /** Soma das nacionalidades (e not_informed quando < 3) com 1 ou 2 turistas distintos */
+  smallSample: number;
+  /** Perfis antigos sem nationality preenchida quando >= 3 (nunca inferida) */
+  notInformed: number;
+  /** Total de turistas distintos neste recorte */
+  totalDistinct: number;
+}
+
+export interface StatsMonthlyNationalitySummary {
+  minGroupThreshold: number; // sempre >= 3
+  newTourists: StatsMonthlyNationalityBucketMap;
+  byProvince: Record<string, StatsMonthlyNationalityBucketMap>;
+  byCategory: Record<string, StatsMonthlyNationalityBucketMap>;
+}
+
+export interface StatsMonthlyDoc {
+  periodKey: string; // YYYY-MM (ID determinístico)
+  searchesCount: number;
+  newTouristsCount: number;
+  /** APENAS reservas com status == 'completed' */
+  completedBookingsCount: number;
+  verifiedReviewsCount: number;
+  monthlyClosingsSubmittedCount: number;
+  /** Valores sugeridos pelo sistema (reservas concluídas) */
+  closingSystemBookingsTotal: number;
+  closingSystemUnitsTotal: number;
+  /** Valores efetivos declarados (com correção admin quando existir — autodeclarados / não auditados) */
+  closingDeclaredBookingsTotal: number;
+  closingDeclaredUnitsTotal: number;
+  closingDeclaredRevenueAoaTotal: number;
+  byProvince: Record<string, StatsMonthlyProvinceBucket>;
+  byCategory: Record<string, StatsMonthlyCategoryBucket>;
+  /** Agregados de nacionalidade com limiar mínimo de privacidade (>= 3) embutido no cálculo */
+  byNationality?: StatsMonthlyNationalitySummary;
+  truncatedSources: string[];
+  generatedByUid: string;
+  generatedByName: string;
+  generatedAtMs: number;
+  generatedAt?: unknown;
+}
+
+// ==========================================
+// Fase 3 · Bloco 3: Candidaturas de Entidades & Pedidos de Guia
+// ==========================================
+
+export type EntityApplicationStatus = 'pending' | 'needs_changes' | 'approved' | 'rejected';
+
+export interface EntityApplicationDoc {
+  id: string;
+  entityName: string;
+  category: CategorySlug;
+  provinceId: string;
+  municipality: string;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string;
+  message: string;
+  status: EntityApplicationStatus;
+  reviewNote?: string;
+  linkedEntityId?: string;
+  reviewedByUid?: string;
+  reviewedAtMs?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type GuideRequestStatus = 'open' | 'accepted' | 'closed' | 'cancelled';
+export type GuideRequestLanguage = 'pt' | 'en' | 'fr' | 'other';
+
+/** ZERO email / telefone no documento: contacto só via /conversations após aceite do turista */
+export interface GuideRequestDoc {
+  id: string;
+  touristUid: string;
+  touristFirstName: string;
+  provinceId: string;
+  preferredDate: string; // YYYY-MM-DD
+  groupSize: number;
+  language: GuideRequestLanguage;
+  languageOther?: string;
+  message: string;
+  status: GuideRequestStatus;
+  acceptedEntityId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type GuideRequestResponseStatus = 'sent' | 'accepted' | 'declined';
+
+export interface GuideRequestResponseDoc {
+  id: string; // == entityId
+  entityId: string;
+  entityName: string;
+  responderUid: string;
+  message: string;
+  proposedPriceAoa?: number;
+  status: GuideRequestResponseStatus;
+  createdAt?: unknown;
   updatedAt?: unknown;
 }
 

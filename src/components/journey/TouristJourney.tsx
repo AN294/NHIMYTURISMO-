@@ -45,11 +45,11 @@ export const TouristJourney: React.FC<TouristJourneyProps> = ({ onRequestGuide }
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
-        <div className="max-w-3xl mx-auto text-center mb-16">
-          <span className="text-xs font-extrabold uppercase tracking-widest text-[#EA580C] bg-orange-100/70 px-3 py-1 rounded-full">
+        <div className="max-w-3xl mx-auto text-center mb-14">
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#EA580C]">
             {t.journey.badge}
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#0B2545] tracking-tight mt-3 mb-4">
+          </p>
+          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#0B2545] tracking-[-0.02em] mt-2.5 mb-4">
             {t.journey.title}
           </h2>
           <p className="text-base sm:text-lg text-slate-600 leading-relaxed text-balance">
@@ -58,27 +58,27 @@ export const TouristJourney: React.FC<TouristJourneyProps> = ({ onRequestGuide }
         </div>
 
         {/* 4 Steps Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 relative">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 relative">
           {steps.map((step, idx) => {
             const Icon = step.icon;
             return (
               <div
                 key={step.num}
-                className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm hover:shadow-md transition-all relative flex flex-col justify-between group"
+                className="bg-white rounded-2xl p-6 border border-slate-200 hover:border-slate-300 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-[transform,box-shadow,border-color] relative flex flex-col justify-between group"
               >
                 <div>
                   {/* Step Header */}
                   <div className="flex items-center justify-between mb-5">
-                    <div className={`w-12 h-12 rounded-xl flex items-center justify-center border ${step.color} group-hover:scale-110 transition-transform`}>
-                      <Icon className="w-6 h-6" />
+                    <div className={`w-11 h-11 rounded-xl flex items-center justify-center border ${step.color} transition-transform group-hover:scale-105`}>
+                      <Icon className="w-5 h-5" />
                     </div>
-                    <span className="text-2xl font-black text-slate-300 group-hover:text-[#EA580C] transition-colors">
+                    <span className="font-mono text-lg font-bold tabular-nums text-slate-300 group-hover:text-[#EA580C] transition-colors">
                       {step.num}
                     </span>
                   </div>
 
                   {/* Title & Description */}
-                  <h3 className="text-xl font-bold text-slate-900 mb-2">
+                  <h3 className="text-lg font-bold text-[#0B2545] mb-2">
                     {step.title}
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed">

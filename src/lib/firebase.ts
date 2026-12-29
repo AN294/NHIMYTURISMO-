@@ -26,6 +26,7 @@ function createFirestoreInstance(): Firestore {
     return initializeFirestore(
       app,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -33,7 +34,17 @@ function createFirestoreInstance(): Firestore {
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
@@ -119,11 +130,16 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+async function testConnection(retried = false): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const msg = error instanceof Error ? error.message : String(error || '');
+    if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+      if (!retried && (typeof navigator === 'undefined' || navigator.onLine)) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        return testConnection(true);
+      }
       console.error('Firebase connection offline. Check firebase-applet-config.json.');
     }
   }

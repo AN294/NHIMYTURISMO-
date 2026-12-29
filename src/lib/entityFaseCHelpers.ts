@@ -420,7 +420,8 @@ export interface EntityNotificationItem {
     | 'gps_confirmed'
     | 'gps_invalid'
     | 'booking_new'
-    | 'review_new';
+    | 'review_new'
+    | 'guide_request';
   severity: 'info' | 'success' | 'warning' | 'danger';
   title: string;
   message: string;
@@ -463,10 +464,11 @@ export function buildEntityNotifications(params: {
     comment: string;
   }>;
   isStaffMember: boolean;
+  openGuideRequestsCount?: number;
   nowMs?: number;
   language?: Language;
 }): EntityNotificationItem[] {
-  const { entity, bookings, reviews, isStaffMember, language = 'pt' } = params;
+  const { entity, bookings, reviews, isStaffMember, openGuideRequestsCount = 0, language = 'pt' } = params;
   const nowMs = params.nowMs ?? Date.now();
   const items: EntityNotificationItem[] = [];
 
@@ -667,6 +669,32 @@ export function buildEntityNotifications(params: {
       timestampLabel: rev.stayDate || copy.published,
       sortKey: revMs,
       targetTab: 'reviews',
+      ownerOnly: false,
+    });
+  }
+
+  // Operational notification: open guide requests in this guide's province (zero fan-out)
+  if (entity.category === 'guias' && openGuideRequestsCount > 0) {
+    items.push({
+      id: `guide_requests_open_${openGuideRequestsCount}`,
+      kind: 'guide_request',
+      severity: 'info',
+      title:
+        language === 'en'
+          ? `${openGuideRequestsCount} open guide request(s)`
+          : language === 'fr'
+            ? `${openGuideRequestsCount} demande(s) de guide ouverte(s)`
+            : `${openGuideRequestsCount} pedido(s) de guia aberto(s)`,
+      message:
+        language === 'en'
+          ? 'Tourists in your province sent new guide contact requests.'
+          : language === 'fr'
+            ? 'Des touristes de votre province ont envoyé des demandes de guide.'
+            : 'Turistas na sua província enviaram pedidos de contacto para guia.',
+      timestampLabel:
+        language === 'en' ? 'Open' : language === 'fr' ? 'Ouvert' : 'Aberto',
+      sortKey: nowMs + 4500,
+      targetTab: 'overview',
       ownerOnly: false,
     });
   }

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FC } from 'react';
+import { useEffect, useMemo, useState, type FC } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -23,6 +23,7 @@ import {
   ScheduledReportDoc,
   ScheduledReportFrequency,
   ScheduledReportScope,
+  StatsMonthlyDoc,
 } from '../../types';
 
 interface ScheduledReportsSectionProps {
@@ -360,6 +361,8 @@ export const ScheduledReportsSection: FC<ScheduledReportsSectionProps> = ({
     deleteScheduledReport,
     dispatchScheduledReportPdf,
     downloadReportPdfPreview,
+    fetchAvailableStatsMonthlyPeriods,
+    fetchStatsMonthlySnapshot,
   } = useAdminAuth();
 
   const canManage = Boolean(adminMember && adminMember.level <= 2);
@@ -379,6 +382,37 @@ export const ScheduledReportsSection: FC<ScheduledReportsSectionProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState<string | null>(null);
   const [smtpBanner, setSmtpBanner] = useState<string | null>(null);
+
+  // Fase 3 · Bloco 3: Expanded PDF report type & statsMonthly YYYY-MM selector
+  const [reportType, setReportType] = useState<'operational' | 'by_category' | 'by_nationality'>('operational');
+  const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
+  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>('');
+  const [loadingPeriods, setLoadingPeriods] = useState(false);
+  const [expandedPdfBusy, setExpandedPdfBusy] = useState(false);
+  const [expandedNoDataNote, setExpandedNoDataNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!canManage) return;
+    let active = true;
+    setLoadingPeriods(true);
+    fetchAvailableStatsMonthlyPeriods()
+      .then((periods) => {
+        if (!active) return;
+        setAvailablePeriods(periods);
+        if (periods.length > 0 && !selectedPeriodKey) {
+          setSelectedPeriodKey(periods[0]);
+        }
+      })
+      .catch(() => {
+        if (active) setAvailablePeriods([]);
+      })
+      .finally(() => {
+        if (active) setLoadingPeriods(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canManage]);
 
   const buildLiveReportPayload = (
     targetFreq: ScheduledReportFrequency,
@@ -604,6 +638,116 @@ export const ScheduledReportsSection: FC<ScheduledReportsSectionProps> = ({
     }
   };
 
+  const buildStatsPdfExtras = (snapshot: StatsMonthlyDoc) => {
+    const categorySummary = Object.entries(snapshot.byCategory || {}).map(([cat, b]) => ({
+      category: cat,
+      searches: b.searches || 0,
+      completedBookings: b.completedBookings || 0,
+      uniqueTourists: b.uniqueTourists || 0,
+      declaredServiceUnits: b.declaredServiceUnits || 0,
+      verifiedReviews: b.verifiedReviews || 0,
+      averageRating: b.averageRating ?? null,
+      declaredRevenueAoa: b.declaredRevenueAoa || 0,
+      currentAvgResponseMinutes: b.currentAvgResponseMinutes ?? null,
+      currentResponseEntitiesCount: b.currentResponseEntitiesCount || 0,
+    }));
+
+    const nat = snapshot.byNationality;
+    const nationalitySummary = nat
+      ? {
+          minGroupThreshold: Math.max(3, nat.minGroupThreshold || 3),
+          newTourists: nat.newTourists,
+          byProvince: Object.entries(nat.byProvince || {}).map(([key, bucket]) => ({ key, bucket })),
+          byCategory: Object.entries(nat.byCategory || {}).map(([key, bucket]) => ({ key, bucket })),
+        }
+      : undefined;
+
+    return {
+      statsPeriodKey: snapshot.periodKey,
+      statsSummary: {
+        searchesCount: snapshot.searchesCount || 0,
+        newTouristsCount: snapshot.newTouristsCount || 0,
+        completedBookingsCount: snapshot.completedBookingsCount || 0,
+        verifiedReviewsCount: snapshot.verifiedReviewsCount || 0,
+        monthlyClosingsSubmittedCount: snapshot.monthlyClosingsSubmittedCount || 0,
+        closingDeclaredRevenueAoaTotal: snapshot.closingDeclaredRevenueAoaTotal || 0,
+        truncatedSources: snapshot.truncatedSources || [],
+      },
+      categorySummary,
+      nationalitySummary,
+    };
+  };
+
+  const handleDownloadExpandedPdf = async () => {
+    setExpandedNoDataNote(null);
+    const requiresStats = reportType === 'by_category' || reportType === 'by_nationality';
+    if (requiresStats && !selectedPeriodKey) {
+      setExpandedNoDataNote(
+        language === 'en'
+          ? 'Not enough data for this period. Generate a monthly snapshot first.'
+          : language === 'fr'
+            ? 'Données insuffisantes pour cette période. Générez d’abord un instantané mensuel.'
+            : 'Sem dados suficientes para este período. Calcule primeiro o snapshot mensal (statsMonthly).'
+      );
+      return;
+    }
+
+    setExpandedPdfBusy(true);
+    try {
+      let snapshot: StatsMonthlyDoc | null = null;
+      if (selectedPeriodKey) {
+        snapshot = await fetchStatsMonthlySnapshot(selectedPeriodKey);
+      }
+      if (requiresStats && !snapshot) {
+        setExpandedNoDataNote(
+          language === 'en'
+            ? 'Not enough data for this period.'
+            : language === 'fr'
+              ? 'Données insuffisantes pour cette période.'
+              : 'Sem dados suficientes para este período.'
+        );
+        return;
+      }
+
+      if (reportType === 'by_nationality' && snapshot && !snapshot.byNationality) {
+        setExpandedNoDataNote(
+          language === 'en'
+            ? 'This monthly snapshot predates nationality tracking. Recalculate it to include masked nationality buckets.'
+            : language === 'fr'
+              ? 'Cet instantané est antérieur au suivi des nationalités. Recalculez-le pour inclure les données masquées.'
+              : 'Este snapshot mensal foi gerado antes dos indicadores por nacionalidade. Recalcule o mês para incluir estes dados mascarados.'
+        );
+        return;
+      }
+
+      const title =
+        reportType === 'by_category'
+          ? `Relatório por Categoria · ${selectedPeriodKey}`
+          : reportType === 'by_nationality'
+            ? `Relatório por Nacionalidade · ${selectedPeriodKey}`
+            : `Relatório Operacional${selectedPeriodKey ? ` · ${selectedPeriodKey}` : ''}`;
+
+      const basePayload = buildLiveReportPayload(
+        selectedPeriodKey ? 'monthly' : 'weekly',
+        'all',
+        '',
+        title
+      );
+      const payload: Record<string, unknown> = {
+        ...basePayload,
+        reportType,
+        ...(selectedPeriodKey ? { periodLabel: `${selectedPeriodKey} (statsMonthly)` } : {}),
+        ...(snapshot ? buildStatsPdfExtras(snapshot) : {}),
+      };
+      const fileName = await downloadReportPdfPreview(payload);
+      onToast(c.toastDownloaded(fileName));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : c.errPreview);
+    } finally {
+      setExpandedPdfBusy(false);
+    }
+  };
+
   const sortedSchedules = useMemo(
     () => [...scheduledReports].sort((a, b) => a.name.localeCompare(b.name)),
     [scheduledReports]
@@ -639,6 +783,116 @@ export const ScheduledReportsSection: FC<ScheduledReportsSectionProps> = ({
           <span>{smtpBanner}</span>
         </div>
       )}
+
+      {/* Expanded Immediate PDF Report Generator (Operational / Category / Nationality) */}
+      <div className="p-4 rounded-2xl bg-orange-50/60 border border-orange-200 space-y-3">
+        <div>
+          <strong className="text-sm text-[#0B2545] block">
+            {language === 'en'
+              ? 'Expanded PDF Reports (statsMonthly)'
+              : language === 'fr'
+                ? 'Rapports PDF enrichis (statsMonthly)'
+                : 'Relatórios PDF Expandidos (statsMonthly)'}
+          </strong>
+          <p className="text-[11px] text-slate-600 mt-0.5">
+            {language === 'en'
+              ? 'Reuses masked monthly aggregates (minimum group threshold >= 3) and uncapped AOA currency formatting.'
+              : language === 'fr'
+                ? 'Réutilise les agrégats mensuels masqués (seuil minimal >= 3) et les montants AOA complets.'
+                : 'Reaproveita os agregados mensais já mascarados (limiar mínimo ≥ 3) e valores monetários em AOA sem truncagem.'}
+          </p>
+        </div>
+        <div className="grid sm:grid-cols-3 gap-3 items-end">
+          <label className="block space-y-1">
+            <span className="font-bold text-slate-700">
+              {language === 'en' ? 'Report type' : language === 'fr' ? 'Type de rapport' : 'Tipo de relatório'}
+            </span>
+            <select
+              value={reportType}
+              onChange={(e) => {
+                setReportType(e.target.value as 'operational' | 'by_category' | 'by_nationality');
+                setExpandedNoDataNote(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold"
+            >
+              <option value="operational">
+                {language === 'en' ? 'Operational (current)' : language === 'fr' ? 'Opérationnel (actuel)' : 'Operacional (atual)'}
+              </option>
+              <option value="by_category">
+                {language === 'en' ? 'By category' : language === 'fr' ? 'Par catégorie' : 'Por categoria'}
+              </option>
+              <option value="by_nationality">
+                {language === 'en' ? 'By nationality (masked >= 3)' : language === 'fr' ? 'Par nationalité (masqué >= 3)' : 'Por nacionalidade (mascarado ≥ 3)'}
+              </option>
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="font-bold text-slate-700">
+              {language === 'en' ? 'Period (YYYY-MM)' : language === 'fr' ? 'Période (YYYY-MM)' : 'Período (YYYY-MM)'}
+            </span>
+            <select
+              value={selectedPeriodKey}
+              onChange={(e) => {
+                setSelectedPeriodKey(e.target.value);
+                setExpandedNoDataNote(null);
+              }}
+              disabled={loadingPeriods || availablePeriods.length === 0}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold disabled:bg-slate-100"
+            >
+              {availablePeriods.length === 0 ? (
+                <option value="">
+                  {loadingPeriods
+                    ? '...'
+                    : language === 'en'
+                      ? 'No monthly snapshots yet'
+                      : language === 'fr'
+                        ? 'Aucun instantané mensuel'
+                        : 'Sem snapshots mensais ainda'}
+                </option>
+              ) : (
+                <>
+                  {reportType === 'operational' && (
+                    <option value="">
+                      {language === 'en' ? 'Live window only' : language === 'fr' ? 'Fenêtre en direct uniquement' : 'Apenas janela em tempo real'}
+                    </option>
+                  )}
+                  {availablePeriods.map((pk) => (
+                    <option key={pk} value={pk}>
+                      {pk}
+                    </option>
+                  ))}
+                </>
+              )}
+            </select>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadExpandedPdf()}
+            disabled={expandedPdfBusy}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2545] hover:bg-[#133E87] disabled:bg-slate-300 text-white text-xs font-bold transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>
+              {expandedPdfBusy
+                ? c.generating
+                : language === 'en'
+                  ? 'Generate PDF'
+                  : language === 'fr'
+                    ? 'Générer le PDF'
+                    : 'Gerar PDF'}
+            </span>
+          </button>
+        </div>
+
+        {expandedNoDataNote && (
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[11px] flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+            <span>{expandedNoDataNote}</span>
+          </div>
+        )}
+      </div>
 
       {/* Schedule Creation / Edit Form */}
       <form

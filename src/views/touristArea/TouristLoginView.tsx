@@ -2,8 +2,20 @@ import React, { useState } from 'react';
 import { useTranslation, useTranslateError } from '../../i18n';
 import { useTouristAuth } from '../../contexts/TouristAuthContext';
 import { UnifiedLoginView } from '../auth/UnifiedLoginView';
-import { Language } from '../../types';
+import { ANGOLA_PROVINCES } from '../../data/angolaData';
+import {
+  Language,
+  TouristNationalitySlug,
+  TouristTravelCompanion,
+  TouristTravelerTypeSlug,
+} from '../../types';
 import { compressAvatarImage } from '../../lib/chatService';
+import {
+  resolveLegacyCountryFromNationality,
+  TOURIST_NATIONALITY_OPTIONS,
+  TRAVEL_COMPANION_OPTIONS,
+  TRAVELER_TYPE_OPTIONS,
+} from '../../lib/touristProfile';
 import {
   Camera,
   CheckCircle2,
@@ -41,24 +53,58 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
   // Initial Tourist Profile Onboarding State
   const [profileName, setProfileName] = useState(authUser?.displayName || '');
   const [photoUrl, setPhotoUrl] = useState(authUser?.photoURL || '');
-  const [country, setCountry] = useState('Angola');
+  const [nationality, setNationality] = useState<TouristNationalitySlug | ''>('');
+  const [nationalityOther, setNationalityOther] = useState('');
+  const [originProvince, setOriginProvince] = useState('');
+  const [originCountry, setOriginCountry] = useState('');
+  const [travelerType, setTravelerType] = useState<TouristTravelerTypeSlug[]>([]);
+  const [travelCompanion, setTravelCompanion] = useState<TouristTravelCompanion | ''>('');
   const [preferredLanguage, setPreferredLanguage] = useState<Language>(language);
   const [gpsSharingEnabled, setGpsSharingEnabled] = useState(false);
+  const [statsConsent, setStatsConsent] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+
+  const toggleTravelerType = (slug: TouristTravelerTypeSlug) => {
+    setTravelerType((prev) =>
+      prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug]
+    );
+  };
 
   const handleOnboardingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const resolvedName = (profileName || authUser?.displayName || '').trim();
     if (resolvedName.length < 2) return;
     setErrorMsg(null);
+    if (!nationality) {
+      setErrorMsg(translateError('NATIONALITY_REQUIRED'));
+      return;
+    }
+    if (nationality === 'outro' && nationalityOther.trim().length < 2) {
+      setErrorMsg(translateError('NATIONALITY_OTHER_REQUIRED'));
+      return;
+    }
+    if (photoUrl.trim().length < 5) {
+      setErrorMsg(t.chat.completeProfileGateDesc);
+      return;
+    }
     setSubmitting(true);
     try {
+      const resolvedOriginCountry =
+        nationality === 'angola'
+          ? ''
+          : originCountry.trim() || resolveLegacyCountryFromNationality(nationality, nationalityOther);
       await createInitialTouristProfile({
         fullName: resolvedName,
         photoUrl: photoUrl.trim(),
-        country: country.trim() || 'Angola',
+        nationality,
+        nationalityOther: nationality === 'outro' ? nationalityOther.trim() : '',
+        originProvince: nationality === 'angola' ? originProvince : '',
+        originCountry: resolvedOriginCountry,
+        travelerType,
+        travelCompanion,
         preferredLanguage,
         gpsSharingEnabled,
+        statsConsent,
       });
     } catch (err) {
       setErrorMsg(translateError(err));
@@ -236,17 +282,43 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  {t.touristArea.countryLabel} *
+                  {language === 'en'
+                    ? 'Nationality'
+                    : language === 'fr'
+                      ? 'Nationalité'
+                      : 'Nacionalidade'}{' '}
+                  *
                 </label>
-                <input
-                  type="text"
+                <select
                   required
-                  minLength={2}
-                  maxLength={80}
-                  value={country}
-                  onChange={(e) => setCountry(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
-                />
+                  value={nationality}
+                  onChange={(e) => {
+                    const next = e.target.value as TouristNationalitySlug | '';
+                    setNationality(next);
+                    if (next === 'angola') {
+                      setOriginCountry('');
+                    } else if (next && next !== 'outro') {
+                      setOriginProvince('');
+                      setOriginCountry(resolveLegacyCountryFromNationality(next, ''));
+                    } else {
+                      setOriginProvince('');
+                    }
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                >
+                  <option value="">
+                    {language === 'en'
+                      ? 'Select nationality...'
+                      : language === 'fr'
+                        ? 'Choisir la nationalité...'
+                        : 'Selecionar nacionalidade...'}
+                  </option>
+                  {TOURIST_NATIONALITY_OPTIONS.map((opt) => (
+                    <option key={opt.slug} value={opt.slug}>
+                      {opt[language]}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -265,9 +337,78 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
               </div>
             </div>
 
+            {nationality === 'outro' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {language === 'en'
+                    ? 'Specify your country of nationality'
+                    : language === 'fr'
+                      ? 'Précisez votre pays de nationalité'
+                      : 'Especifica o país da tua nacionalidade'}{' '}
+                  *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  value={nationalityOther}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setNationalityOther(v);
+                    if (!originCountry.trim()) setOriginCountry(v);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                />
+              </div>
+            )}
+
+            {nationality === 'angola' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {language === 'en'
+                    ? 'Province of origin (optional)'
+                    : language === 'fr'
+                      ? 'Province d’origine (optionnel)'
+                      : 'Província de origem (opcional)'}
+                </label>
+                <select
+                  value={originProvince}
+                  onChange={(e) => setOriginProvince(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                >
+                  <option value="">—</option>
+                  {ANGOLA_PROVINCES.map((prov) => (
+                    <option key={prov.id} value={prov.id}>
+                      {prov.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {nationality && nationality !== 'angola' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {language === 'en'
+                    ? 'Country of origin (optional)'
+                    : language === 'fr'
+                      ? 'Pays d’origine (optionnel)'
+                      : 'País de origem (opcional)'}
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={originCountry}
+                  onChange={(e) => setOriginCountry(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+                />
+              </div>
+            )}
+
             <div className="space-y-2">
               <label className="block text-xs font-bold text-slate-700">
-                {t.touristArea.photoUrlLabel}
+                {t.touristArea.photoUrlLabel} *
               </label>
               <div className="flex flex-wrap items-center gap-3">
                 {photoUrl && (
@@ -301,6 +442,12 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
                     className="hidden"
                   />
                 </label>
+                {photoUrl.trim().length >= 5 && (
+                  <span className="text-xs text-emerald-700 font-bold inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{t.chat.photoReadyBadge}</span>
+                  </span>
+                )}
               </div>
               <input
                 type="text"
@@ -310,6 +457,57 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
                 placeholder="https://..."
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
               />
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <label className="block text-xs font-bold text-slate-700">
+                {language === 'en'
+                  ? 'Travel type (optional)'
+                  : language === 'fr'
+                    ? 'Type de tourisme (optionnel)'
+                    : 'Tipo de turismo (opcional)'}
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {TRAVELER_TYPE_OPTIONS.map((opt) => {
+                  const active = travelerType.includes(opt.slug);
+                  return (
+                    <button
+                      key={opt.slug}
+                      type="button"
+                      onClick={() => toggleTravelerType(opt.slug)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#0B2545] text-white border-[#0B2545]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt[language]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                {language === 'en'
+                  ? 'Who do you travel with? (optional)'
+                  : language === 'fr'
+                    ? 'Avec qui voyagez-vous ? (optionnel)'
+                    : 'Com quem viajas? (opcional)'}
+              </label>
+              <select
+                value={travelCompanion}
+                onChange={(e) => setTravelCompanion(e.target.value as TouristTravelCompanion | '')}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#EA580C]"
+              >
+                <option value="">—</option>
+                {TRAVEL_COMPANION_OPTIONS.map((opt) => (
+                  <option key={opt.slug} value={opt.slug}>
+                    {opt[language]}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
@@ -327,9 +525,34 @@ export const TouristLoginView: React.FC<TouristLoginViewProps> = ({ onBackToHome
               </div>
             </label>
 
+            <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={statsConsent}
+                onChange={(e) => setStatsConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              <div className="text-xs space-y-0.5">
+                <span className="font-bold text-[#0B2545] block">
+                  {language === 'en'
+                    ? 'Aggregate statistical consent (optional)'
+                    : language === 'fr'
+                      ? 'Consentement statistique agrégé (optionnel)'
+                      : 'Consentimento estatístico agregado (opcional)'}
+                </span>
+                <span className="text-slate-600 leading-relaxed block">
+                  {language === 'en'
+                    ? 'Allow my non-identifying data (e.g. nationality and travel preferences) to contribute to anonymous tourism statistics. Never required to use your account.'
+                    : language === 'fr'
+                      ? 'Autoriser l’utilisation de mes données non identifiantes (nationalité et préférences) pour des statistiques touristiques anonymes. Jamais obligatoire.'
+                      : 'Autorizar o uso dos meus dados não identificáveis (ex.: nacionalidade e preferências de viagem) em estatísticas agregadas e anónimas de turismo. Nunca bloqueia a conta e pode ser revogado a qualquer momento.'}
+                </span>
+              </div>
+            </label>
+
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || photoBusy}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] text-white text-sm font-bold shadow-md hover:shadow-lg transition-all cursor-pointer disabled:opacity-60"
             >
               {t.touristArea.createProfileBtn}

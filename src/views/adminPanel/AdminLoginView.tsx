@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useTranslation, useTranslateError } from '../../i18n';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import { UnifiedLoginView } from '../auth/UnifiedLoginView';
-import { AdminTwoFactorGate } from '../../components/admin/AdminTwoFactorGate';
 import {
   CheckCircle2,
   LogOut,
@@ -25,9 +24,6 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onBackToHome }) 
     loadingData,
     blockedError,
     unauthorizedError,
-    twoFactorLoading,
-    twoFactorRequired,
-    twoFactorVerified,
     resendVerificationEmail,
     refreshVerificationStatus,
     logout,
@@ -177,22 +173,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ onBackToHome }) 
     );
   }
 
-  // Gate 3.5: Mandatory 2FA TOTP verification for Level 1 & Level 2
-  if (authUser && authUser.emailVerified && adminMember && !adminMember.isBlocked && twoFactorRequired) {
-    if (twoFactorLoading) {
-      return (
-        <div className="min-h-screen bg-slate-50 pt-28 pb-16 flex items-center justify-center px-4">
-          <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-sm text-center max-w-sm w-full space-y-3">
-            <RefreshCw className="w-8 h-8 text-[#0B2545] animate-spin mx-auto" />
-            <p className="text-xs font-bold text-[#0B2545]">{t.ext.adminPanel.twoFactorLoadingMsg}</p>
-          </div>
-        </div>
-      );
-    }
-    if (!twoFactorVerified) {
-      return <AdminTwoFactorGate onBackToHome={onBackToHome} />;
-    }
-  }
+  // 2FA disabled platform-wide: verified active admins proceed directly to dashboard.
 
   // Gate 4: Single Unified Entry Point
   return (

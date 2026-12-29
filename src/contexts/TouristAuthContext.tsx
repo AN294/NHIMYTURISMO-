@@ -8,9 +8,11 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   EmailAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -25,6 +27,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -33,21 +36,34 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { ANON_DELETED_ACCOUNT_KEY, ANON_VERIFIED_TOURIST_KEY } from '../lib/privacyLabels';
 import { sanitizeExternalHttpUrl } from '../lib/urlSafety';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { invalidatePublicDirectoryCache } from '../lib/cacheInvalidation';
+import { isTouristProfileComplete } from '../lib/chatService';
+import {
+  isValidNationalitySlug,
+  resolveLegacyCountryFromNationality,
+  sanitizeTravelerTypes,
+  VALID_PROVINCE_IDS,
+  VALID_TRAVEL_COMPANIONS,
+} from '../lib/touristProfile';
 import {
   CategorySlug,
   DirectConversationDoc,
   Language,
   PaymentMethodSlug,
   ReviewCriteriaRatings,
+  ReviewNightsOption,
   SharedBookingDoc,
   TouristBookingDoc,
   TouristFavoriteDoc,
   TouristJourneyPlanDoc,
+  TouristNationalitySlug,
   TouristProfileDoc,
   TouristReviewDoc,
+  TouristTravelCompanion,
+  TouristTravelerTypeSlug,
   UserAccountDoc,
   VerifiedReviewDoc,
 } from '../types';
@@ -55,9 +71,16 @@ import {
 interface CreateTouristProfilePayload {
   fullName: string;
   photoUrl: string;
-  country: string;
+  country?: string;
+  nationality: TouristNationalitySlug;
+  nationalityOther?: string;
+  originProvince?: string;
+  originCountry?: string;
+  travelerType?: TouristTravelerTypeSlug[];
+  travelCompanion?: TouristTravelCompanion | '';
   preferredLanguage: Language;
   gpsSharingEnabled: boolean;
+  statsConsent?: boolean;
 }
 
 interface FavoriteTargetPayload {
@@ -103,6 +126,7 @@ interface TouristAuthContextValue {
   resendVerificationEmail: () => Promise<void>;
   refreshVerificationStatus: () => Promise<boolean>;
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  anonymizeAndDeleteOwnAccount: (params: { password?: string }) => Promise<void>;
   logout: () => Promise<void>;
   createInitialTouristProfile: (payload: CreateTouristProfilePayload) => Promise<void>;
   updateTouristProfile: (
@@ -126,6 +150,8 @@ interface TouristAuthContextValue {
     stayDate?: string;
     criteriaRatings: ReviewCriteriaRatings;
     comment: string;
+    placeActuallyExisted: boolean;
+    nightsStayed: ReviewNightsOption;
   }) => Promise<void>;
   saveJourneyPlan: (
     plan: Omit<TouristJourneyPlanDoc, 'id' | 'touristUid'>
@@ -417,6 +443,9 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
             criteriaRatings: r.criteriaRatings,
             rating: r.rating,
             comment: r.comment,
+            placeActuallyExisted:
+              typeof r.placeActuallyExisted === 'boolean' ? r.placeActuallyExisted : undefined,
+            nightsStayed: r.nightsStayed,
             replyText: r.replyText || undefined,
             repliedAt: r.repliedAt || undefined,
           };
@@ -542,20 +571,174 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
     await updatePassword(user, newPassword);
   };
 
+  const anonymizeAndDeleteOwnAccount = async (params: { password?: string }) => {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('NOT_AUTHENTICATED');
+    }
+    const providerIds = (user.providerData || []).map((p) => p.providerId);
+    const usesPassword = providerIds.includes('password');
+    const usesGoogle = providerIds.includes('google.com');
+
+    // 1. Mandatory recent reauthentication before destructive anonymization
+    if (usesPassword && params.password && user.email) {
+      const credential = EmailAuthProvider.credential(user.email, params.password);
+      await reauthenticateWithCredential(user, credential);
+    } else if (usesGoogle) {
+      await reauthenticateWithPopup(user, googleProvider);
+    } else if (usesPassword) {
+      throw new Error('PASSWORD_REQUIRED');
+    } else {
+      throw new Error('REAUTH_UNSUPPORTED');
+    }
+
+    const uid = user.uid;
+    const nowMs = Date.now();
+
+    // 2. Anonymize published reviews (preserves ratings & comments; neutral i18n key)
+    const reviewsSnap = await getDocs(
+      query(collection(db, 'reviews'), where('touristUid', '==', uid), limit(200))
+    );
+    await Promise.all(
+      reviewsSnap.docs.map((d) =>
+        updateDoc(doc(db, 'reviews', d.id), {
+          touristName: ANON_VERIFIED_TOURIST_KEY,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+
+    // 3. Anonymize bookings (preserves status, dates, amounts & entity monthlyClosings!)
+    const bookingsSnap = await getDocs(
+      query(collection(db, 'bookings'), where('touristUid', '==', uid), limit(300))
+    );
+    await Promise.all(
+      bookingsSnap.docs.map((d) =>
+        updateDoc(doc(db, 'bookings', d.id), {
+          touristName: ANON_DELETED_ACCOUNT_KEY,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+
+    // 4. Anonymize direct conversations (neutral key + clear tourist avatar)
+    const convsSnap = await getDocs(
+      query(collection(db, 'conversations'), where('touristUid', '==', uid), limit(200))
+    );
+    await Promise.all(
+      convsSnap.docs.map((d) =>
+        updateDoc(doc(db, 'conversations', d.id), {
+          touristName: ANON_DELETED_ACCOUNT_KEY,
+          touristPhotoUrl: '',
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+
+    // 5. Delete personal favorites subcollection
+    const favsSnap = await getDocs(
+      query(
+        collection(db, 'tourists', uid, 'favorites'),
+        where('touristUid', '==', uid),
+        limit(200)
+      )
+    );
+    await Promise.all(
+      favsSnap.docs.map((d) => deleteDoc(doc(db, 'tourists', uid, 'favorites', d.id)))
+    );
+
+    // 6. Anonymize tourists/{uid} profile (only fields allowed by firestore.rules)
+    const touristRef = doc(db, 'tourists', uid);
+    const touristSnap = await getDoc(touristRef);
+    if (touristSnap.exists()) {
+      await updateDoc(touristRef, {
+        fullName: ANON_DELETED_ACCOUNT_KEY,
+        photoUrl: '',
+        country: '--',
+        nationalityOther: '',
+        originProvince: '',
+        originCountry: '',
+        travelerType: [],
+        travelCompanion: '',
+        gpsSharingEnabled: false,
+        statsConsent: false,
+        statsConsentUpdatedAtMs: nowMs,
+        accountDeleted: true,
+        deletedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // 7. Anonymize users/{uid} account doc
+    const userRef = doc(db, 'users', uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        displayName: ANON_DELETED_ACCOUNT_KEY,
+        email: 'deleted@anonymized.local',
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // 8. Delete Firebase Auth account LAST (while request.auth was active for all writes above)
+    await deleteUser(user);
+    await signOut(auth).catch(() => {});
+  };
+
   const logout = async () => {
     await signOut(auth);
   };
 
   const createInitialTouristProfile = async (payload: CreateTouristProfilePayload) => {
     if (!authUser) throw new Error('NOT_AUTHENTICATED');
+    const cleanPhoto = payload.photoUrl.trim().slice(0, 120000);
+    if (cleanPhoto.length < 5) {
+      throw new Error('INCOMPLETE_TOURIST_PROFILE');
+    }
+    if (!isValidNationalitySlug(payload.nationality)) {
+      throw new Error('NATIONALITY_REQUIRED');
+    }
+    const cleanNatOther =
+      payload.nationality === 'outro' ? (payload.nationalityOther || '').trim().slice(0, 80) : '';
+    if (payload.nationality === 'outro' && cleanNatOther.length < 2) {
+      throw new Error('NATIONALITY_OTHER_REQUIRED');
+    }
+    const resolvedCountry = resolveLegacyCountryFromNationality(
+      payload.nationality,
+      cleanNatOther
+    );
+    const cleanOriginProvince =
+      payload.nationality === 'angola' &&
+      payload.originProvince &&
+      VALID_PROVINCE_IDS.includes(payload.originProvince)
+        ? payload.originProvince
+        : '';
+    const cleanOriginCountry =
+      payload.nationality !== 'angola'
+        ? ((payload.originCountry || '').trim() || resolvedCountry).slice(0, 80)
+        : '';
+    const cleanCompanion: TouristTravelCompanion | '' =
+      payload.travelCompanion &&
+      (VALID_TRAVEL_COMPANIONS as string[]).includes(payload.travelCompanion)
+        ? payload.travelCompanion
+        : '';
+
     const path = `tourists/${authUser.uid}`;
     const docData: TouristProfileDoc = {
       uid: authUser.uid,
       fullName: payload.fullName.trim().slice(0, 120),
-      photoUrl: payload.photoUrl.trim().slice(0, 120000),
-      country: payload.country.trim().slice(0, 80),
+      photoUrl: cleanPhoto,
+      country: resolvedCountry,
+      nationality: payload.nationality,
+      nationalityOther: cleanNatOther,
+      originProvince: cleanOriginProvince,
+      originCountry: cleanOriginCountry,
+      travelerType: sanitizeTravelerTypes(payload.travelerType),
+      travelCompanion: cleanCompanion,
       preferredLanguage: payload.preferredLanguage,
       gpsSharingEnabled: Boolean(payload.gpsSharingEnabled),
+      statsConsent: Boolean(payload.statsConsent),
+      statsConsentUpdatedAtMs: Date.now(),
       visitsCount: 0,
     };
 
@@ -567,6 +750,7 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
+      throw error;
     }
   };
 
@@ -575,8 +759,70 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
   ) => {
     if (!authUser || !touristProfile) return;
     const path = `tourists/${authUser.uid}`;
+    const sanitizedPatch: Record<string, unknown> = { ...patch };
+
+    if (patch.nationality !== undefined) {
+      if (!isValidNationalitySlug(patch.nationality)) {
+        throw new Error('NATIONALITY_REQUIRED');
+      }
+      const nextNatOther =
+        patch.nationality === 'outro'
+          ? (patch.nationalityOther ?? touristProfile.nationalityOther ?? '').trim().slice(0, 80)
+          : '';
+      if (patch.nationality === 'outro' && nextNatOther.length < 2) {
+        throw new Error('NATIONALITY_OTHER_REQUIRED');
+      }
+      const nextCountry = resolveLegacyCountryFromNationality(patch.nationality, nextNatOther);
+      sanitizedPatch.nationality = patch.nationality;
+      sanitizedPatch.nationalityOther = nextNatOther;
+      sanitizedPatch.country = nextCountry;
+
+      if (patch.nationality === 'angola') {
+        const prov = patch.originProvince ?? touristProfile.originProvince ?? '';
+        sanitizedPatch.originProvince = VALID_PROVINCE_IDS.includes(prov) ? prov : '';
+        sanitizedPatch.originCountry = '';
+      } else {
+        sanitizedPatch.originProvince = '';
+        const origC =
+          patch.originCountry !== undefined
+            ? patch.originCountry.trim()
+            : touristProfile.originCountry?.trim() || nextCountry;
+        sanitizedPatch.originCountry = (origC || nextCountry).slice(0, 80);
+      }
+    } else if (patch.nationalityOther !== undefined && touristProfile.nationality === 'outro') {
+      const nextNatOther = patch.nationalityOther.trim().slice(0, 80);
+      if (nextNatOther.length < 2) {
+        throw new Error('NATIONALITY_OTHER_REQUIRED');
+      }
+      sanitizedPatch.nationalityOther = nextNatOther;
+      sanitizedPatch.country = resolveLegacyCountryFromNationality('outro', nextNatOther);
+    }
+
+    if (patch.originProvince !== undefined && sanitizedPatch.originProvince === undefined) {
+      sanitizedPatch.originProvince = VALID_PROVINCE_IDS.includes(patch.originProvince)
+        ? patch.originProvince
+        : '';
+    }
+    if (patch.originCountry !== undefined && sanitizedPatch.originCountry === undefined) {
+      sanitizedPatch.originCountry = patch.originCountry.trim().slice(0, 80);
+    }
+    if (patch.travelerType !== undefined) {
+      sanitizedPatch.travelerType = sanitizeTravelerTypes(patch.travelerType);
+    }
+    if (patch.travelCompanion !== undefined) {
+      sanitizedPatch.travelCompanion =
+        patch.travelCompanion &&
+        (VALID_TRAVEL_COMPANIONS as string[]).includes(patch.travelCompanion)
+          ? patch.travelCompanion
+          : '';
+    }
+    if (patch.statsConsent !== undefined) {
+      sanitizedPatch.statsConsent = Boolean(patch.statsConsent);
+      sanitizedPatch.statsConsentUpdatedAtMs = Date.now();
+    }
+
     const cleanPatch = Object.fromEntries(
-      Object.entries(patch).filter(([, val]) => val !== undefined)
+      Object.entries(sanitizedPatch).filter(([, val]) => val !== undefined)
     );
     try {
       await updateDoc(doc(db, 'tourists', authUser.uid), {
@@ -585,6 +831,7 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
     }
   };
 
@@ -628,6 +875,9 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
   const createBookingRequest = async (payload: CreateBookingRequestPayload): Promise<string> => {
     if (!authUser || !touristProfile) {
       throw new Error('NOT_AUTHENTICATED');
+    }
+    if (!isTouristProfileComplete(touristProfile)) {
+      throw new Error('INCOMPLETE_TOURIST_PROFILE');
     }
     const bookingId = `bkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const path = `bookings/${bookingId}`;
@@ -721,8 +971,15 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
     stayDate?: string;
     criteriaRatings: ReviewCriteriaRatings;
     comment: string;
+    placeActuallyExisted: boolean;
+    nightsStayed: ReviewNightsOption;
   }) => {
-    if (!authUser || !touristProfile) return;
+    if (!authUser || !touristProfile) {
+      throw new Error('NOT_AUTHENTICATED');
+    }
+    if (!isTouristProfileComplete(touristProfile)) {
+      throw new Error('INCOMPLETE_TOURIST_PROFILE');
+    }
     const safeBooking = payload.bookingId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
     const reviewId = `rev_${safeBooking}`;
     const path = `reviews/${reviewId}`;
@@ -763,6 +1020,8 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
         criteriaRatings: cr,
         rating: computedAvg,
         comment: payload.comment.trim().slice(0, 800),
+        placeActuallyExisted: Boolean(payload.placeActuallyExisted),
+        nightsStayed: payload.nightsStayed,
         replyText: '',
         repliedAt: '',
         createdAtMs: Date.now(),
@@ -772,6 +1031,7 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
       invalidatePublicDirectoryCache();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
+      throw error;
     }
   };
 
@@ -844,6 +1104,7 @@ export const TouristAuthProvider: FC<{ children: ReactNode }> = ({ children }) =
         resendVerificationEmail,
         refreshVerificationStatus,
         changeOwnPassword,
+        anonymizeAndDeleteOwnAccount,
         logout,
         createInitialTouristProfile,
         updateTouristProfile,

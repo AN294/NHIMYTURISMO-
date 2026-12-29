@@ -27,6 +27,7 @@ import {
   normalizeTransportServiceType,
 } from '../../lib/transportHelpers';
 import { formatResponseTimeLabel } from '../../lib/chatService';
+import { formatAnonymizedName } from '../../lib/privacyLabels';
 import { VerificationDocsModal } from '../../components/modals/VerificationDocsModal';
 import {
   formatDistanceLabel,
@@ -2501,7 +2502,9 @@ export const EntityPageView: React.FC<EntityPageViewProps> = ({
                   <div key={rev.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div>
-                        <strong className="text-[#0B2545]">{rev.touristName}</strong>
+                        <strong className="text-[#0B2545]">
+                          {formatAnonymizedName(rev.touristName, language)}
+                        </strong>
                         {rev.serviceName && (
                           <span className="text-slate-500 ml-2">· {rev.serviceName}</span>
                         )}

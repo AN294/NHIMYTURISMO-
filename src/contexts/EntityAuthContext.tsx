@@ -42,6 +42,12 @@ import {
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { clearEntitySubCache, invalidatePublicDirectoryCache } from '../lib/cacheInvalidation';
 import { isValidAngolaCoordinates } from '../lib/geocoding';
+import {
+  clearPendingEntityInviteToken,
+  readPendingEntityInviteToken,
+  sha256Hex,
+} from '../lib/inviteHelpers';
+import { hasValidDoorPhotoUrl } from '../lib/entityStateMachine';
 import { buildInitialHealthEntityFields, extractHealthSyncFields } from '../lib/healthHelpers';
 import {
   buildInitialTransportEntityFields,
@@ -296,67 +302,132 @@ export const EntityAuthProvider: FC<{ children: ReactNode }> = ({ children }) =>
             setUserAccount(data);
           }
         } else {
-          // Check if this verified email holds a pending entityStaffInvite
+          // Check if this verified email holds a pending entityInvite (token hashed) or entityStaffInvite
           const emailLower = (user.email || '').trim().toLowerCase();
           if (emailLower) {
-            try {
-              const invRef = doc(db, 'entityStaffInvites', emailLower);
-              const invSnap = await getDoc(invRef);
-              if (invSnap.exists()) {
-                const inv = invSnap.data() as EntityStaffInviteDoc;
-                if (inv.status === 'pending' && inv.entityId) {
-                  const displayName = (
-                    user.displayName ||
-                    inv.displayName ||
-                    emailLower.split('@')[0]
-                  ).slice(0, 120);
-                  const newStaffUser: UserAccountDoc = {
-                    uid: user.uid,
-                    email: user.email || emailLower,
-                    displayName,
-                    role: 'entity_staff',
-                    entityId: inv.entityId,
+            let claimedEntityOwner = false;
+            const pendingToken = readPendingEntityInviteToken();
+            if (pendingToken) {
+              try {
+                const tokenHash = await sha256Hex(pendingToken);
+                const entityInvRef = doc(db, 'entityInvites', tokenHash);
+                const entityInvSnap = await getDoc(entityInvRef);
+                if (entityInvSnap.exists()) {
+                  const invData = entityInvSnap.data() as {
+                    entityId: string;
+                    entityName: string;
+                    email: string;
+                    status: string;
+                    revoked: boolean;
+                    expiresAtMs: number;
                   };
-                  await setDoc(userRef, {
-                    ...newStaffUser,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  });
-                  await updateDoc(doc(db, 'entities', inv.entityId), {
-                    staffUid: user.uid,
-                    staffDisplayName: displayName,
-                    staffStatus: 'active',
-                    updatedAt: serverTimestamp(),
-                  });
-                  await updateDoc(invRef, {
-                    status: 'accepted',
-                    updatedAt: serverTimestamp(),
-                  });
-                  await setDoc(
-                    doc(
-                      db,
-                      'entities',
-                      inv.entityId,
-                      'staffAuditLogs',
-                      `log_${Date.now()}_acc`
-                    ),
-                    {
-                      id: `log_${Date.now()}_acc`,
-                      entityId: inv.entityId,
-                      actorUid: user.uid,
-                      actorEmail: emailLower,
-                      actorRole: 'staff',
-                      actionType: 'staff_invite_accepted',
-                      targetEmail: emailLower,
-                      summary: `${displayName} (${inv.roleLabel}) aceitou o convite e ativou o acesso.`,
+                  if (
+                    invData.status === 'pending' &&
+                    !invData.revoked &&
+                    invData.expiresAtMs > Date.now() &&
+                    invData.email.trim().toLowerCase() === emailLower
+                  ) {
+                    const displayName = (
+                      user.displayName ||
+                      invData.entityName ||
+                      emailLower.split('@')[0]
+                    ).slice(0, 120);
+                    const newEntityUser: UserAccountDoc = {
+                      uid: user.uid,
+                      email: user.email || emailLower,
+                      displayName,
+                      role: 'entity',
+                      entityId: invData.entityId,
+                    };
+                    const batch = writeBatch(db);
+                    batch.set(userRef, {
+                      ...newEntityUser,
+                      entityInviteHash: tokenHash,
                       createdAt: serverTimestamp(),
-                    }
-                  ).catch(() => {});
-                  setUserAccount(newStaffUser);
+                      updatedAt: serverTimestamp(),
+                    });
+                    batch.update(doc(db, 'entities', invData.entityId), {
+                      ownerUid: user.uid,
+                      entityInviteHash: tokenHash,
+                      updatedAt: serverTimestamp(),
+                    });
+                    batch.update(entityInvRef, {
+                      status: 'used',
+                      usedByUid: user.uid,
+                      usedAtMs: Date.now(),
+                      updatedAt: serverTimestamp(),
+                    });
+                    await batch.commit();
+                    clearPendingEntityInviteToken();
+                    setUserAccount(newEntityUser);
+                    claimedEntityOwner = true;
+                  }
                 }
+              } catch {
+                // Convite expirado, revogado ou já utilizado
               }
-            } catch {
-              // No pending staff invite or permission denied
+            }
+
+            if (!claimedEntityOwner) {
+              try {
+                const invRef = doc(db, 'entityStaffInvites', emailLower);
+                const invSnap = await getDoc(invRef);
+                if (invSnap.exists()) {
+                  const inv = invSnap.data() as EntityStaffInviteDoc;
+                  if (inv.status === 'pending' && inv.entityId) {
+                    const displayName = (
+                      user.displayName ||
+                      inv.displayName ||
+                      emailLower.split('@')[0]
+                    ).slice(0, 120);
+                    const newStaffUser: UserAccountDoc = {
+                      uid: user.uid,
+                      email: user.email || emailLower,
+                      displayName,
+                      role: 'entity_staff',
+                      entityId: inv.entityId,
+                    };
+                    await setDoc(userRef, {
+                      ...newStaffUser,
+                      createdAt: serverTimestamp(),
+                      updatedAt: serverTimestamp(),
+                    });
+                    await updateDoc(doc(db, 'entities', inv.entityId), {
+                      staffUid: user.uid,
+                      staffDisplayName: displayName,
+                      staffStatus: 'active',
+                      updatedAt: serverTimestamp(),
+                    });
+                    await updateDoc(invRef, {
+                      status: 'accepted',
+                      updatedAt: serverTimestamp(),
+                    });
+                    await setDoc(
+                      doc(
+                        db,
+                        'entities',
+                        inv.entityId,
+                        'staffAuditLogs',
+                        `log_${Date.now()}_acc`
+                      ),
+                      {
+                        id: `log_${Date.now()}_acc`,
+                        entityId: inv.entityId,
+                        actorUid: user.uid,
+                        actorEmail: emailLower,
+                        actorRole: 'staff',
+                        actionType: 'staff_invite_accepted',
+                        targetEmail: emailLower,
+                        summary: `${displayName} (${inv.roleLabel}) aceitou o convite e ativou o acesso.`,
+                        createdAt: serverTimestamp(),
+                      }
+                    ).catch(() => {});
+                    setUserAccount(newStaffUser);
+                  }
+                }
+              } catch {
+                // No pending staff invite or permission denied
+              }
             }
           }
         }
@@ -899,154 +970,256 @@ export const EntityAuthProvider: FC<{ children: ReactNode }> = ({ children }) =>
       throw new Error('STAFF_OWNER_ONLY_ACTION');
     }
     const path = `entities/${entityProfile.id}`;
-    const cleanPatch = Object.fromEntries(
+    const cleanPatch: Partial<EntityProfileDoc> = Object.fromEntries(
       Object.entries(patch).filter(([, val]) => val !== undefined)
-    );
+    ) as Partial<EntityProfileDoc>;
+
+    // Entidade nunca pode definir dispensa de alvará (exclusivo Admin L1/L2)
+    delete cleanPatch.alvaraNotApplicable;
+    delete cleanPatch.alvaraNotApplicableReason;
+    delete cleanPatch.alvaraNotApplicableByUid;
+    delete cleanPatch.alvaraNotApplicableAtMs;
+
+    if (cleanPatch.nif !== undefined) {
+      const normalizedNif = String(cleanPatch.nif || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[\s.-]+/g, '');
+      if (normalizedNif && !/^(\d{10}|\d{9}[A-Z]{2}\d{3})$/.test(normalizedNif)) {
+        throw new Error('INVALID_ANGOLA_NIF');
+      }
+      cleanPatch.nif = normalizedNif;
+    }
+
+    if (cleanPatch.alvaraExpiresAt !== undefined) {
+      const rawExp = String(cleanPatch.alvaraExpiresAt || '').trim();
+      if (rawExp && !/^\d{4}-\d{2}-\d{2}$/.test(rawExp)) {
+        throw new Error('INVALID_ALVARA_DATE');
+      }
+      cleanPatch.alvaraExpiresAt = rawExp;
+    }
+
+    if (cleanPatch.staffCount !== undefined) {
+      const n = Number(cleanPatch.staffCount);
+      cleanPatch.staffCount = Number.isFinite(n) && n >= 0 ? Math.min(100000, Math.floor(n)) : 0;
+    }
+
+    if (cleanPatch.capacityValue !== undefined) {
+      const n = Number(cleanPatch.capacityValue);
+      cleanPatch.capacityValue = Number.isFinite(n) && n >= 0 ? Math.min(100000, Math.floor(n)) : 0;
+    }
+
+    const licenseFieldsChanged =
+      (cleanPatch.alvaraNumber !== undefined &&
+        cleanPatch.alvaraNumber.trim() !== String(entityProfile.alvaraNumber || '').trim()) ||
+      (cleanPatch.alvaraExpiresAt !== undefined &&
+        cleanPatch.alvaraExpiresAt !== String(entityProfile.alvaraExpiresAt || '')) ||
+      (cleanPatch.alvaraStoragePath !== undefined &&
+        cleanPatch.alvaraStoragePath !== String(entityProfile.alvaraStoragePath || ''));
+
+    const complianceFieldsTouched =
+      cleanPatch.nif !== undefined ||
+      cleanPatch.alvaraNumber !== undefined ||
+      cleanPatch.alvaraExpiresAt !== undefined ||
+      cleanPatch.alvaraStoragePath !== undefined ||
+      cleanPatch.staffCount !== undefined ||
+      cleanPatch.capacityValue !== undefined;
+    if (complianceFieldsTouched) {
+      cleanPatch.complianceUpdatedAtMs = Date.now();
+    }
+
+    const prevLat = Number(entityProfile.latitude || 0);
+    const prevLng = Number(entityProfile.longitude || 0);
+    const hasLatPatch = cleanPatch.latitude !== undefined;
+    const hasLngPatch = cleanPatch.longitude !== undefined;
+    const nextLat = hasLatPatch ? Number(cleanPatch.latitude || 0) : prevLat;
+    const nextLng = hasLngPatch ? Number(cleanPatch.longitude || 0) : prevLng;
+    const gpsCoordsChanged =
+      (hasLatPatch && Math.abs(nextLat - prevLat) > 0.00001) ||
+      (hasLngPatch && Math.abs(nextLng - prevLng) > 0.00001);
+    const gpsMethodChanged =
+      cleanPatch.gpsMethod !== undefined &&
+      cleanPatch.gpsMethod !== entityProfile.gpsMethod;
+    const gpsInvalidated = cleanPatch.hasValidGps === false;
+    const gpsChanged = gpsCoordsChanged || gpsMethodChanged || gpsInvalidated;
+
+    if (gpsChanged) {
+      cleanPatch.gpsConfirmedByAdmin = false;
+      cleanPatch.verificationStage = 'pending_visit';
+    }
+
+    const mergedCandidate: EntityProfileDoc = { ...entityProfile, ...cleanPatch };
+    const cleanDoorPhoto = String(mergedCandidate.entrancePhotoUrl || '').trim().slice(0, 600);
+    const hasValidDoorPhoto = hasValidDoorPhotoUrl(cleanDoorPhoto);
+
+    // Entidade nunca pode autopromover para VERIFIED/REJECTED/SUSPENDED/EXPIRED_DOCUMENTS
+    if (
+      gpsChanged ||
+      licenseFieldsChanged ||
+      (!hasValidDoorPhoto && entityProfile.entityStatus !== 'SUSPENDED')
+    ) {
+      cleanPatch.entityStatus =
+        mergedCandidate.hasValidGps === true && hasValidDoorPhoto
+          ? 'PENDING_VERIFICATION'
+          : 'PENDING_DATA';
+      cleanPatch.entityStatusUpdatedAt = serverTimestamp();
+    } else if (
+      hasValidDoorPhoto &&
+      mergedCandidate.hasValidGps === true &&
+      (entityProfile.entityStatus === 'DRAFT' ||
+        entityProfile.entityStatus === 'PENDING_DATA' ||
+        entityProfile.entityStatus === 'REJECTED')
+    ) {
+      cleanPatch.entityStatus = 'PENDING_VERIFICATION';
+      cleanPatch.entityStatusUpdatedAt = serverTimestamp();
+    } else if (cleanPatch.entityStatus !== undefined) {
+      if (
+        cleanPatch.entityStatus !== 'PENDING_DATA' &&
+        cleanPatch.entityStatus !== 'PENDING_VERIFICATION'
+      ) {
+        delete cleanPatch.entityStatus;
+      } else {
+        cleanPatch.entityStatusUpdatedAt = serverTimestamp();
+      }
+    }
+
+    const merged: EntityProfileDoc = { ...entityProfile, ...cleanPatch };
+
     try {
       await updateDoc(doc(db, 'entities', entityProfile.id), {
         ...cleanPatch,
         updatedAt: serverTimestamp(),
       });
 
-      // Live-sync all public fields to /publicEntities/{id} respecting Firestore security rules
-      const merged: EntityProfileDoc = { ...entityProfile, ...cleanPatch };
-      const gpsReady =
+      // Live-sync apenas campos não-GPS para /publicEntities/{id} JÁ existente,
+      // confirmado pelo Admin e com foto real da porta obrigatória.
+      // A entidade nunca cria diretamente em /publicEntities nem altera coordenadas públicas.
+      const canSyncExistingPublic =
+        !gpsChanged &&
         merged.isActive !== false &&
         merged.hasValidGps === true &&
-        isValidAngolaCoordinates(merged.latitude, merged.longitude);
+        isValidAngolaCoordinates(merged.latitude, merged.longitude) &&
+        merged.gpsConfirmedByAdmin === true &&
+        hasValidDoorPhoto;
 
-      if (gpsReady) {
+      if (canSyncExistingPublic) {
         const pubRef = doc(db, 'publicEntities', entityProfile.id);
         const pubSnap = await getDoc(pubRef);
-        const ALLOWED_PAYMENTS = new Set([
-          'multicaixa_express',
-          'tpa',
-          'visa',
-          'mastercard',
-          'transferencia',
-          'local',
-        ]);
-        const filteredMethods = Array.isArray(merged.paymentMethods)
-          ? merged.paymentMethods.filter((m) => ALLOWED_PAYMENTS.has(m))
-          : ['multicaixa_express', 'local'];
-
-        const editablePublicFields: Record<string, unknown> = {
-          name: String(merged.name || 'Entidade').slice(0, 120),
-          primaryProvinceId: merged.primaryProvinceId || 'luanda',
-          otherProvinces: Array.isArray(merged.otherProvinces)
-            ? merged.otherProvinces.slice(0, 21)
-            : [],
-          municipality: String(merged.municipality || '').slice(0, 120),
-          referencePoint: String(merged.referencePoint || '').slice(0, 250),
-          descriptionPt:
-            merged.descriptionPt !== undefined
-              ? String(merged.descriptionPt).slice(0, 1500)
-              : undefined,
-          descriptionEn:
-            merged.descriptionEn !== undefined
-              ? String(merged.descriptionEn).slice(0, 1500)
-              : undefined,
-          descriptionFr:
-            merged.descriptionFr !== undefined
-              ? String(merged.descriptionFr).slice(0, 1500)
-              : undefined,
-          latitude: Number(merged.latitude),
-          longitude: Number(merged.longitude),
-          hasValidGps: true,
-          gpsConfirmedByAdmin: Boolean(merged.gpsConfirmedByAdmin),
-          gpsMethod: merged.gpsMethod || 'painel',
-          entrancePhotoUrl: String(merged.entrancePhotoUrl || '').slice(0, 600),
-          galleryPhotos: Array.isArray(merged.galleryPhotos)
-            ? merged.galleryPhotos.slice(0, 10)
-            : undefined,
-          promoVideoUrl:
-            merged.promoVideoUrl !== undefined
-              ? String(merged.promoVideoUrl).slice(0, 600)
-              : undefined,
-          paymentMethods:
-            filteredMethods.length > 0 ? filteredMethods : ['multicaixa_express', 'local'],
-          paymentInstructions: String(merged.paymentInstructions || '').slice(0, 400),
-          basePriceAoa: Math.max(0, Number(merged.basePriceAoa) || 0),
-          contactPhone:
-            merged.contactPhone !== undefined
-              ? String(merged.contactPhone).slice(0, 40)
-              : undefined,
-          openingHours:
-            merged.openingHours !== undefined
-              ? String(merged.openingHours).slice(0, 120)
-              : undefined,
-          dailyDishName:
-            merged.dailyDishName !== undefined
-              ? String(merged.dailyDishName).slice(0, 120)
-              : undefined,
-          dailyDishPhotoUrl:
-            merged.dailyDishPhotoUrl !== undefined
-              ? String(merged.dailyDishPhotoUrl).slice(0, 600)
-              : undefined,
-          dailyDishPriceAoa:
-            merged.dailyDishPriceAoa !== undefined
-              ? Math.max(0, Number(merged.dailyDishPriceAoa) || 0)
-              : undefined,
-          dailyDishAvailableUntil:
-            merged.dailyDishAvailableUntil !== undefined
-              ? String(merged.dailyDishAvailableUntil).slice(0, 20)
-              : undefined,
-          dailyDishPublishedDate:
-            merged.dailyDishPublishedDate !== undefined
-              ? String(merged.dailyDishPublishedDate).slice(0, 20)
-              : undefined,
-          weeklyMenu: Array.isArray(merged.weeklyMenu) ? merged.weeklyMenu.slice(0, 7) : undefined,
-          houseFullOrRoomsMode: merged.houseFullOrRoomsMode,
-          houseVideoUrl:
-            merged.houseVideoUrl !== undefined
-              ? String(merged.houseVideoUrl).slice(0, 600)
-              : undefined,
-          houseAmenities: Array.isArray(merged.houseAmenities)
-            ? merged.houseAmenities.slice(0, 20)
-            : undefined,
-          houseCheckIn:
-            merged.houseCheckIn !== undefined
-              ? String(merged.houseCheckIn).slice(0, 20)
-              : undefined,
-          houseCheckOut:
-            merged.houseCheckOut !== undefined
-              ? String(merged.houseCheckOut).slice(0, 20)
-              : undefined,
-          houseSmokingAllowed: merged.houseSmokingAllowed,
-          housePetsAllowed: merged.housePetsAllowed,
-          guideAge: typeof merged.guideAge === 'number' ? merged.guideAge : undefined,
-          guideLanguages: Array.isArray(merged.guideLanguages)
-            ? merged.guideLanguages.slice(0, 12)
-            : undefined,
-          guideZones: Array.isArray(merged.guideZones) ? merged.guideZones.slice(0, 21) : undefined,
-          hotelExtraServices: Array.isArray(merged.hotelExtraServices)
-            ? merged.hotelExtraServices.slice(0, 15)
-            : undefined,
-          ...extractHealthSyncFields(merged),
-          ...extractTransportSyncFields(merged),
-        };
-
-        const cleanPublicFields = Object.fromEntries(
-          Object.entries(editablePublicFields).filter(([, val]) => val !== undefined)
-        );
-
         if (pubSnap.exists()) {
-          await updateDoc(pubRef, {
-            ...cleanPublicFields,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(pubRef, {
-            id: entityProfile.id,
-            ownerUid: merged.ownerUid,
-            category: merged.category,
-            badgeStatus: merged.badgeStatus || 'pending',
-            badgeActiveUntil: String(merged.badgeActiveUntil || '').slice(0, 40),
-            isActive: merged.isActive !== false,
-            ...cleanPublicFields,
-            gpsConfirmedByAdmin: false,
-            updatedAt: serverTimestamp(),
-          });
+          const pubData = pubSnap.data();
+          if (pubData.gpsConfirmedByAdmin === true) {
+            const ALLOWED_PAYMENTS = new Set([
+              'multicaixa_express',
+              'tpa',
+              'visa',
+              'mastercard',
+              'transferencia',
+              'local',
+            ]);
+            const filteredMethods = Array.isArray(merged.paymentMethods)
+              ? merged.paymentMethods.filter((m) => ALLOWED_PAYMENTS.has(m))
+              : ['multicaixa_express', 'local'];
+
+            const editablePublicFields: Record<string, unknown> = {
+              name: String(merged.name || 'Entidade').slice(0, 120),
+              primaryProvinceId: merged.primaryProvinceId || 'luanda',
+              otherProvinces: Array.isArray(merged.otherProvinces)
+                ? merged.otherProvinces.slice(0, 21)
+                : [],
+              municipality: String(merged.municipality || '').slice(0, 120),
+              referencePoint: String(merged.referencePoint || '').slice(0, 250),
+              descriptionPt:
+                merged.descriptionPt !== undefined
+                  ? String(merged.descriptionPt).slice(0, 1500)
+                  : undefined,
+              descriptionEn:
+                merged.descriptionEn !== undefined
+                  ? String(merged.descriptionEn).slice(0, 1500)
+                  : undefined,
+              descriptionFr:
+                merged.descriptionFr !== undefined
+                  ? String(merged.descriptionFr).slice(0, 1500)
+                  : undefined,
+              entrancePhotoUrl: cleanDoorPhoto,
+              galleryPhotos: Array.isArray(merged.galleryPhotos)
+                ? merged.galleryPhotos.slice(0, 10)
+                : undefined,
+              promoVideoUrl:
+                merged.promoVideoUrl !== undefined
+                  ? String(merged.promoVideoUrl).slice(0, 600)
+                  : undefined,
+              paymentMethods:
+                filteredMethods.length > 0 ? filteredMethods : ['multicaixa_express', 'local'],
+              paymentInstructions: String(merged.paymentInstructions || '').slice(0, 400),
+              basePriceAoa: Math.max(0, Number(merged.basePriceAoa) || 0),
+              contactPhone:
+                merged.contactPhone !== undefined
+                  ? String(merged.contactPhone).slice(0, 40)
+                  : undefined,
+              openingHours:
+                merged.openingHours !== undefined
+                  ? String(merged.openingHours).slice(0, 120)
+                  : undefined,
+              dailyDishName:
+                merged.dailyDishName !== undefined
+                  ? String(merged.dailyDishName).slice(0, 120)
+                  : undefined,
+              dailyDishPhotoUrl:
+                merged.dailyDishPhotoUrl !== undefined
+                  ? String(merged.dailyDishPhotoUrl).slice(0, 600)
+                  : undefined,
+              dailyDishPriceAoa:
+                merged.dailyDishPriceAoa !== undefined
+                  ? Math.max(0, Number(merged.dailyDishPriceAoa) || 0)
+                  : undefined,
+              dailyDishAvailableUntil:
+                merged.dailyDishAvailableUntil !== undefined
+                  ? String(merged.dailyDishAvailableUntil).slice(0, 20)
+                  : undefined,
+              dailyDishPublishedDate:
+                merged.dailyDishPublishedDate !== undefined
+                  ? String(merged.dailyDishPublishedDate).slice(0, 20)
+                  : undefined,
+              weeklyMenu: Array.isArray(merged.weeklyMenu) ? merged.weeklyMenu.slice(0, 7) : undefined,
+              houseFullOrRoomsMode: merged.houseFullOrRoomsMode,
+              houseVideoUrl:
+                merged.houseVideoUrl !== undefined
+                  ? String(merged.houseVideoUrl).slice(0, 600)
+                  : undefined,
+              houseAmenities: Array.isArray(merged.houseAmenities)
+                ? merged.houseAmenities.slice(0, 20)
+                : undefined,
+              houseCheckIn:
+                merged.houseCheckIn !== undefined
+                  ? String(merged.houseCheckIn).slice(0, 20)
+                  : undefined,
+              houseCheckOut:
+                merged.houseCheckOut !== undefined
+                  ? String(merged.houseCheckOut).slice(0, 20)
+                  : undefined,
+              houseSmokingAllowed: merged.houseSmokingAllowed,
+              housePetsAllowed: merged.housePetsAllowed,
+              guideAge: typeof merged.guideAge === 'number' ? merged.guideAge : undefined,
+              guideLanguages: Array.isArray(merged.guideLanguages)
+                ? merged.guideLanguages.slice(0, 12)
+                : undefined,
+              guideZones: Array.isArray(merged.guideZones) ? merged.guideZones.slice(0, 21) : undefined,
+              hotelExtraServices: Array.isArray(merged.hotelExtraServices)
+                ? merged.hotelExtraServices.slice(0, 15)
+                : undefined,
+              ...extractHealthSyncFields(merged),
+              ...extractTransportSyncFields(merged),
+            };
+
+            const cleanPublicFields = Object.fromEntries(
+              Object.entries(editablePublicFields).filter(([, val]) => val !== undefined)
+            );
+
+            await updateDoc(pubRef, {
+              ...cleanPublicFields,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       }
       invalidatePublicDirectoryCache();

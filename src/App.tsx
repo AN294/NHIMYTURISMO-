@@ -20,6 +20,7 @@ import { EntityDashboardView } from './views/entityPanel/EntityDashboardView';
 import { TouristDashboardView } from './views/touristArea/TouristDashboardView';
 import { AdminDashboardView } from './views/adminPanel/AdminDashboardView';
 import { UnifiedLoginView } from './views/auth/UnifiedLoginView';
+import { EntityInviteAcceptView } from './views/auth/EntityInviteAcceptView';
 
 // Modals
 import { SosModal } from './components/modals/SosModal';
@@ -31,6 +32,7 @@ import { ChatNoticeModal } from './components/modals/ChatNoticeModal';
 import { BookingNoticeModal } from './components/modals/BookingNoticeModal';
 import { TEST_ENTITIES_DETAIL } from './data/entityDetailsData';
 import { ANGOLA_PROVINCES } from './data/angolaData';
+import { recordAnonymousSearch } from './lib/searchTelemetry';
 import {
   BookingTargetPayload,
   CategorySlug,
@@ -90,16 +92,32 @@ export default function App() {
   const { publicMapEntities } = useGps();
   // Navigation view state: 'home', 'province', 'entity', 'entity-panel', 'tourist-area', 'admin-panel', or 'login'
   const [currentView, setCurrentView] = useState<
-    'home' | 'province' | 'entity' | 'entity-panel' | 'tourist-area' | 'admin-panel' | 'login'
+    | 'home'
+    | 'province'
+    | 'entity'
+    | 'entity-panel'
+    | 'tourist-area'
+    | 'admin-panel'
+    | 'login'
+    | 'entity-invite'
   >(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'entity-invite' && params.get('token')) {
+        return 'entity-invite';
+      }
       if (params.get('view') === 'login') return 'login';
       if (params.get('view') === 'admin' || params.get('invite')) return 'admin-panel';
       const prov = params.get('province');
       if (prov && ANGOLA_PROVINCES.some((p) => p.id === prov)) return 'province';
     }
     return 'home';
+  });
+  const [entityInviteToken] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('token') || '';
+    }
+    return '';
   });
   const [activeProvinceId, setActiveProvinceId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -180,6 +198,10 @@ export default function App() {
   };
 
   const handleSearch = (params: { provinceId: string; categorySlug: string; date: string }) => {
+    void recordAnonymousSearch({
+      provinceId: params.provinceId,
+      categorySlug: params.categorySlug,
+    });
     setSelectedSearchDate(params.date || '');
     setSearchProvinceId(params.provinceId || '');
     if (params.provinceId) {
@@ -488,6 +510,21 @@ export default function App() {
               }}
             />
           </main>
+        ) : currentView === 'entity-invite' ? (
+          <main className="flex-1">
+            <EntityInviteAcceptView
+              token={entityInviteToken}
+              onBackToHome={() => {
+                setCurrentView('home');
+                window.history.replaceState({}, '', window.location.pathname);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToEntityPanel={() => {
+                window.history.replaceState({}, '', window.location.pathname);
+                handleOpenEntityPanel();
+              }}
+            />
+          </main>
         ) : (
           <main className="flex-1">
             {/* Tela 6: Painel Administrativo NHIMY */}
@@ -551,6 +588,18 @@ export default function App() {
         <GuideModal
           isOpen={guideModalOpen}
           onClose={() => setGuideModalOpen(false)}
+          initialProvinceId={currentView === 'province' ? activeProvinceId : undefined}
+          onOpenChatWithGuide={(guide) =>
+            handleOpenChat({
+              id: guide.id,
+              name: guide.name,
+              category: 'guias',
+              photoUrl: '',
+              provinceName:
+                ANGOLA_PROVINCES.find((p) => p.id === guide.provinceId)?.name ||
+                guide.provinceId,
+            })
+          }
         />
 
         <GpsModal
